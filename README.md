@@ -10,7 +10,7 @@ after completing the app both are not done the reviews then show it to not yet r
   //   "username": "mybooqlydbuserdev",
   //   "password": "My!23booqlydbuserdevpass",
   //   "database": "mybooqlydbdev",
-  //   "host": "72.61.117.9",
+  //   "host": "127.0.0.1",
   //   "port": 5432,
   //   "dialect": "postgres",
   //   "logging": true

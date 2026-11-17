@@ -1,0 +1,20 @@
+{
+  "development": {
+    "username": "YOUR_LOCAL_DB_USER",
+    "password": "YOUR_LOCAL_DB_PASSWORD",
+    "database": "booqly_dev_v2",
+    "host": "127.0.0.1",
+    "port": 5432,
+    "dialect": "postgres",
+    "logging": false
+  },
+  "production": {
+    "username": "YOUR_PROD_DB_USER",
+    "password": "YOUR_PROD_DB_PASSWORD",
+    "database": "YOUR_PROD_DB_NAME",
+    "host": "127.0.0.1",
+    "port": 5432,
+    "dialect": "postgres",
+    "logging": false
+  }
+}
