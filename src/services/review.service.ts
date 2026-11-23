@@ -204,6 +204,20 @@ export class ReviewService {
         throw new Error('Provider rating must be between 1 and 5');
       }
 
+      const { Marketplace } = require('../models/marketplace_model');
+      const marketplace = await Marketplace.findOne({
+        where: { userId: responseData.providerId },
+        attributes: ['businessName'],
+      });
+      const providerUser = await User.findByPk(responseData.providerId, {
+        attributes: ['name'],
+      });
+      const providerLabel =
+        marketplace?.businessName?.trim() ||
+        providerUser?.name?.trim() ||
+        'your provider';
+      const providerResponseContent = `A provider has left feedback for your appointment with ${providerLabel}`;
+
       // Check if review already exists
       const existingReview = await Review.findOne({
         where: {
@@ -249,7 +263,7 @@ export class ReviewService {
           userId: responseData.clientId,
           type: 'review',
           title: 'Provider Response',
-          content: 'A provider has left feedback for your recent appointment',
+          content: providerResponseContent,
           data: {
             reviewId: existingReview.id,
             providerId: responseData.providerId,
@@ -282,7 +296,7 @@ export class ReviewService {
         userId: responseData.clientId,
         type: 'review',
         title: 'Provider Response',
-        content: 'A provider has left feedback for your recent appointment',
+        content: providerResponseContent,
         data: {
           reviewId: review.id,
           providerId: responseData.providerId,
