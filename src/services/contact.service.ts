@@ -5,6 +5,10 @@ interface ContactEmailData {
   email: string;
   subject: string;
   message: string;
+  category?: string;
+  relatedBooking?: string;
+  ticketNumber?: string;
+  role?: string;
 }
 
 export class ContactService {
@@ -25,23 +29,42 @@ export class ContactService {
 
     const recipientEmail = process.env.CONTACT_RECIPIENT_EMAIL || 'support@booqlyapp.com';
     const verifiedSender = process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
+    const isAppSupport = Boolean(data.ticketNumber || data.category);
 
     console.log(`[ContactService] Sending email to: ${recipientEmail} via Brevo SMTP`);
     console.log(`[ContactService] SMTP Host: ${process.env.BREVO_SMTP_HOST}`);
     console.log(`[ContactService] SMTP Login set: ${!!process.env.BREVO_SMTP_LOGIN}`);
     console.log(`[ContactService] SMTP Key set: ${!!process.env.BREVO_SMTP_KEY}`);
 
+    const subjectPrefix = isAppSupport ? '[Booqly Support]' : '[Booqly Contact]';
+    const title = isAppSupport ? 'New Support Request' : 'New Contact Message';
+
+    const extraFieldsHtml = [
+      data.ticketNumber
+        ? `<div class="field"><div class="field-label">Ticket</div><div class="field-value">${data.ticketNumber}</div></div>`
+        : '',
+      data.category
+        ? `<div class="field"><div class="field-label">Category</div><div class="field-value">${data.category}</div></div>`
+        : '',
+      data.role
+        ? `<div class="field"><div class="field-label">User role</div><div class="field-value">${data.role}</div></div>`
+        : '',
+      data.relatedBooking
+        ? `<div class="field"><div class="field-label">Related booking</div><div class="field-value">${data.relatedBooking}</div></div>`
+        : '',
+    ].join('');
+
     const mailOptions = {
       from: `"Booqly" <${verifiedSender}>`,
       to: recipientEmail,
       replyTo: data.email,
-      subject: `[Booqly Contact] ${data.subject}`,
+      subject: `${subjectPrefix} ${data.subject}`,
       html: `
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="utf-8">
-          <title>New Contact Message</title>
+          <title>${title}</title>
           <style>
             body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; margin: 0; padding: 0; }
             .container { max-width: 600px; margin: 0 auto; padding: 20px; }
@@ -58,7 +81,7 @@ export class ContactService {
         <body>
           <div class="container">
             <div class="header">
-              <h1>New Contact Message</h1>
+              <h1>${title}</h1>
             </div>
             <div class="content">
               <div class="field">
@@ -69,6 +92,7 @@ export class ContactService {
                 <div class="field-label">Email</div>
                 <div class="field-value">${data.email}</div>
               </div>
+              ${extraFieldsHtml}
               <div class="field">
                 <div class="field-label">Subject</div>
                 <div class="field-value">${data.subject}</div>
@@ -79,14 +103,22 @@ export class ContactService {
               </div>
             </div>
             <div class="footer">
-              <p>This message was sent via the Booqly website contact form at booqlyapp.com</p>
+              <p>${
+                isAppSupport
+                  ? 'This message was sent via the Booqly app Contact Support form.'
+                  : 'This message was sent via the Booqly website contact form at booqlyapp.com'
+              }</p>
               <p>Reply directly to this email to respond to ${data.name}.</p>
             </div>
           </div>
         </body>
         </html>
       `,
-      text: `New Contact Message from Booqly Website\n\nFrom: ${data.name}\nEmail: ${data.email}\nSubject: ${data.subject}\n\nMessage:\n${data.message}`,
+      text: `${title}\n\nFrom: ${data.name}\nEmail: ${data.email}\n${
+        data.ticketNumber ? `Ticket: ${data.ticketNumber}\n` : ''
+      }${data.category ? `Category: ${data.category}\n` : ''}${
+        data.relatedBooking ? `Related booking: ${data.relatedBooking}\n` : ''
+      }Subject: ${data.subject}\n\nMessage:\n${data.message}`,
     };
 
     try {

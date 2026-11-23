@@ -1,5 +1,6 @@
 import path from "path";
 import { Request, Response } from "express";
+import { ContactService } from "../services/contact.service";
 import { SupportTicketService } from "../services/support_ticket.service";
 import { localFileStorage } from "../utils/local-storage";
 
@@ -183,16 +184,51 @@ export const createSupportTicketUser = async (req: AuthRequest, res: Response): 
       return;
     }
 
+    const relatedBooking =
+      typeof req.body.relatedBooking === "string"
+        ? req.body.relatedBooking.trim()
+        : "";
+    const categoryLabel =
+      typeof req.body.categoryLabel === "string"
+        ? req.body.categoryLabel.trim()
+        : "";
+
+    let description = String(req.body.description || "").trim();
+    if (categoryLabel) {
+      description = `[${categoryLabel}] ${description}`.trim();
+    }
+    if (relatedBooking) {
+      description = `${description}\n\nRelated booking: ${relatedBooking}`.trim();
+    }
+
     const data = await SupportTicketService.create({
       userId: req.userId,
       createdById: req.userId,
       category: req.body.category,
       subject: req.body.subject,
-      description: req.body.description,
+      description,
       priority: req.body.priority || "medium",
       attachments: req.body.attachments,
       status: "open",
     });
+
+    // Notify support inbox (reuse existing Brevo contact email flow).
+    try {
+      const user = req.user;
+      await ContactService.sendContactEmail({
+        name: user?.name || user?.businessName || "Booqly user",
+        email: user?.email || "noreply@booqlyapp.com",
+        subject: req.body.subject,
+        message: description,
+        category: categoryLabel || req.body.category,
+        relatedBooking: relatedBooking || undefined,
+        ticketNumber: data.ticketNumber || data.displayId,
+        role: user?.role,
+      });
+    } catch (emailError) {
+      // Ticket is already created — log but don't fail the request.
+      console.error("Failed to send support notification email:", emailError);
+    }
 
     res.status(201).json({
       status: true,
