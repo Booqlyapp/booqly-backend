@@ -11,6 +11,7 @@ export const searchProviders = async (req: AuthRequest, res: Response): Promise<
       q: query = '',
       category,
       subcategory,
+      services,
       minPrice,
       maxPrice,
       rating,
@@ -33,13 +34,24 @@ export const searchProviders = async (req: AuthRequest, res: Response): Promise<
       filters.location = {
         latitude: parseFloat(latitude as string),
         longitude: parseFloat(longitude as string),
-        radius: radius ? parseFloat(radius as string) : 10,
+        radius: radius ? parseFloat(radius as string) : 80,
       };
     }
 
     // Category filters
     if (category) filters.category = category as string;
     if (subcategory) filters.subcategory = subcategory as string;
+
+    // Multi-select service name filters (comma-separated or repeated)
+    if (services) {
+      const list = Array.isArray(services)
+        ? (services as string[])
+        : String(services)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+      if (list.length > 0) filters.services = list;
+    }
 
     // Price range filter
     if (minPrice || maxPrice) {
@@ -52,8 +64,21 @@ export const searchProviders = async (req: AuthRequest, res: Response): Promise<
     // Rating filter
     if (rating) filters.rating = parseFloat(rating as string);
 
-    // Sorting
-    if (sortBy) filters.sortBy = sortBy as string;
+    // Sorting — map UI labels to backend keys
+    if (sortBy) {
+      const raw = String(sortBy).toLowerCase();
+      const sortMap: Record<string, string> = {
+        'top rated': 'rating',
+        rating: 'rating',
+        recommended: 'recommended',
+        'near by': 'distance',
+        nearby: 'distance',
+        distance: 'distance',
+        newest: 'newest',
+        popularity: 'popularity',
+      };
+      filters.sortBy = sortMap[raw] || raw;
+    }
     if (sortOrder) filters.sortOrder = sortOrder as 'ASC' | 'DESC';
 
     const results = await SearchService.searchProviders(

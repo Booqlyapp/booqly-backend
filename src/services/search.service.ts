@@ -15,6 +15,8 @@ interface SearchFilters {
   };
   category?: string;
   subcategory?: string;
+  /** Service name keywords to match (OR). */
+  services?: string[];
   priceRange?: {
     min: number;
     max: number;
@@ -24,7 +26,7 @@ interface SearchFilters {
     date: string;
     time?: string;
   };
-  sortBy?: 'distance' | 'rating' | 'price' | 'popularity';
+  sortBy?: 'distance' | 'rating' | 'price' | 'popularity' | 'newest' | 'recommended';
   sortOrder?: 'ASC' | 'DESC';
 }
 
@@ -53,87 +55,145 @@ export class SearchService {
   ): Promise<SearchResult> {
     try {
       const offset = (page - 1) * limit;
-      
-      // If there's a query, search for providers that have services matching the query
+      const trimmedQuery = (query || '').trim();
       let providers: any[] = [];
-      let count = 0;
 
-      if (query && query.trim()) {
-        // First, find services that match the query
+      const marketplaceInclude = {
+        model: Marketplace,
+        as: 'marketplace',
+        required: true as const,
+        include: [
+          {
+            model: Service,
+            as: 'services',
+            where: { isActive: true },
+            required: false,
+            attributes: [
+              'id',
+              'name',
+              'category',
+              'subcategory',
+              'description',
+              'price',
+              'duration',
+              'requireDeposit',
+              'depositType',
+              'depositAmount',
+              'createdAt',
+              'updatedAt',
+            ],
+            include: [
+              {
+                model: ServiceAddOn,
+                as: 'addOns',
+                where: { deletedAt: null },
+                required: false,
+                attributes: ['id', 'title', 'price', 'isActive'],
+              },
+            ],
+          },
+          {
+            model: Schedule,
+            as: 'schedule',
+            attributes: [
+              'id',
+              'monday',
+              'tuesday',
+              'wednesday',
+              'thursday',
+              'friday',
+              'saturday',
+              'sunday',
+            ],
+          },
+          {
+            model: Social,
+            as: 'socials',
+            attributes: ['id', 'insta', 'tiktok', 'facebook'],
+          },
+          {
+            model: User,
+            as: 'user',
+            attributes: ['id', 'name', 'email', 'role'],
+          },
+        ],
+      };
+
+      // Collect marketplace IDs from service matches + business name matches
+      const marketplaceIdSet = new Set<string>();
+
+      if (trimmedQuery) {
         const matchingServices = await Service.findAll({
           where: {
             isActive: true,
             [Op.or]: [
-              { name: { [Op.iLike]: `%${query}%` } },
-              { description: { [Op.iLike]: `%${query}%` } },
-              { category: { [Op.iLike]: `%${query}%` } },
-              { subcategory: { [Op.iLike]: `%${query}%` } },
+              { name: { [Op.iLike]: `%${trimmedQuery}%` } },
+              { description: { [Op.iLike]: `%${trimmedQuery}%` } },
+              { category: { [Op.iLike]: `%${trimmedQuery}%` } },
+              { subcategory: { [Op.iLike]: `%${trimmedQuery}%` } },
             ],
           },
           attributes: ['marketplaceId'],
           group: ['marketplaceId'],
         });
+        matchingServices.forEach((s) => {
+          if (s.marketplaceId) marketplaceIdSet.add(s.marketplaceId);
+        });
 
-        const marketplaceIds = matchingServices.map(s => s.marketplaceId).filter(Boolean);
-
-        if (marketplaceIds.length > 0) {
-          // Find providers that own these marketplaces
-          const result = await User.findAndCountAll({
-            where: {
-              role: { [Op.in]: ['solo', 'suite'] },
-              status: 'verified',
-            },
-            include: [
-              {
-                model: Marketplace,
-                as: 'marketplace',
-                where: {
-                  id: { [Op.in]: marketplaceIds },
-                },
-                required: true,
-                include: [
-                  {
-                    model: Service,
-                    as: 'services',
-                    where: { isActive: true },
-                    required: false,
-                    attributes: ["id", "name", "category", "subcategory", "description", "price", "duration", "requireDeposit", "depositType", "depositAmount", "createdAt", "updatedAt"],
-                    include: [{
-                      model: ServiceAddOn,
-                      as: 'addOns',
-                      where: { deletedAt: null },
-                      required: false,
-                      attributes: ['id', 'title', 'price', 'isActive']
-                    }]
-                  },
-                  {
-                    model: Schedule,
-                    as: 'schedule',
-                    attributes: ["id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
-                  },
-                  {
-                    model: Social,
-                    as: 'socials',
-                    attributes: ["id", "insta", "tiktok", "facebook"],
-                  },
-                  {
-                    model: User,
-                    as: 'user',
-                    attributes: ["id", "name", "email", "role"],
-                  },
-                ],
-              },
+        const matchingMarketplaces = await Marketplace.findAll({
+          where: {
+            [Op.or]: [
+              { businessName: { [Op.iLike]: `%${trimmedQuery}%` } },
+              { bio: { [Op.iLike]: `%${trimmedQuery}%` } },
+              { address: { [Op.iLike]: `%${trimmedQuery}%` } },
             ],
-            limit,
-            offset,
-            distinct: true,
-          });
+          },
+          attributes: ['id'],
+        });
+        matchingMarketplaces.forEach((m) => {
+          if (m.id) marketplaceIdSet.add(m.id);
+        });
+      }
 
-          providers = result.rows;
-          count = result.count;
+      // Optional services multi-select: marketplace must offer at least one
+      if (filters.services && filters.services.length > 0) {
+        const serviceOr = filters.services.map((name) => ({
+          name: { [Op.iLike]: `%${name}%` },
+        }));
+        const serviceMarketplaces = await Service.findAll({
+          where: {
+            isActive: true,
+            [Op.or]: serviceOr,
+          },
+          attributes: ['marketplaceId'],
+          group: ['marketplaceId'],
+        });
+        const serviceIds = new Set(
+          serviceMarketplaces
+            .map((s) => s.marketplaceId)
+            .filter(Boolean) as string[]
+        );
+
+        if (trimmedQuery) {
+          for (const id of [...marketplaceIdSet]) {
+            if (!serviceIds.has(id)) marketplaceIdSet.delete(id);
+          }
+        } else {
+          serviceIds.forEach((id) => marketplaceIdSet.add(id));
         }
+      }
+
+      const hasQueryOrServices =
+        trimmedQuery.length > 0 ||
+        (filters.services != null && filters.services.length > 0);
+
+      if (hasQueryOrServices && marketplaceIdSet.size === 0) {
+        providers = [];
       } else {
-        // No query - get all verified providers
+        const marketplaceWhere = hasQueryOrServices
+          ? { id: { [Op.in]: [...marketplaceIdSet] } }
+          : undefined;
+
         const result = await User.findAndCountAll({
           where: {
             role: { [Op.in]: ['solo', 'suite'] },
@@ -141,65 +201,46 @@ export class SearchService {
           },
           include: [
             {
-              model: Marketplace,
-              as: 'marketplace',
-              required: true,
-              include: [
-                {
-                  model: Service,
-                  as: 'services',
-                  where: { isActive: true },
-                  required: false,
-                  attributes: ["id", "name", "category", "subcategory", "description", "price", "duration", "requireDeposit", "depositType", "depositAmount", "createdAt", "updatedAt"],
-                  include: [{
-                    model: ServiceAddOn,
-                    as: 'addOns',
-                    where: { deletedAt: null },
-                    required: false,
-                    attributes: ['id', 'title', 'price', 'isActive']
-                  }]
-                },
-                {
-                  model: Schedule,
-                  as: 'schedule',
-                  attributes: ["id", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
-                },
-                {
-                  model: Social,
-                  as: 'socials',
-                  attributes: ["id", "insta", "tiktok", "facebook"],
-                },
-                {
-                  model: User,
-                  as: 'user',
-                  attributes: ["id", "name", "email", "role"],
-                },
-              ],
+              ...marketplaceInclude,
+              where: marketplaceWhere,
             },
           ],
-          limit,
-          offset,
+          // Fetch a wider page then filter/sort in memory for price/rating/location
+          limit: Math.max(limit * 3, 60),
+          offset: 0,
           distinct: true,
         });
 
         providers = result.rows;
-        count = result.count;
       }
 
-      // Enhance results with additional data
-      const enhancedProviders = await this.enhanceProviderResults(providers, filters);
+      // Enhance results with additional data, then apply filters/sort
+      let enhancedProviders = await this.enhanceProviderResults(
+        providers,
+        filters
+      );
+      enhancedProviders = this.applyProviderFilters(enhancedProviders, filters);
+
+      // Paginate after filtering
+      const total = enhancedProviders.length;
+      const paged = enhancedProviders.slice(offset, offset + limit);
 
       // Search services separately
-      const services = await this.searchServices(query, filters, page, limit);
+      const services = await this.searchServices(
+        trimmedQuery,
+        filters,
+        page,
+        limit
+      );
 
       return {
-        providers: enhancedProviders,
+        providers: paged,
         services: services.services,
         pagination: {
-          total: count,
+          total,
           page,
           limit,
-          totalPages: Math.ceil(count / limit),
+          totalPages: Math.ceil(total / limit) || 1,
         },
         filters,
       };
@@ -207,6 +248,128 @@ export class SearchService {
       console.error('Error searching providers:', error);
       throw error;
     }
+  }
+
+  /** Apply price / rating / location / sort filters on enhanced provider rows. */
+  private static applyProviderFilters(
+    providers: any[],
+    filters: SearchFilters = {}
+  ) {
+    let results = [...providers];
+
+    if (filters.services && filters.services.length > 0) {
+      const needles = filters.services.map((s) => s.toLowerCase());
+      results = results.filter((p) => {
+        const services = p.marketplace?.services || [];
+        return services.some((svc: any) => {
+          const name = String(svc.name || '').toLowerCase();
+          const category = String(svc.category || '').toLowerCase();
+          const subcategory = String(svc.subcategory || '').toLowerCase();
+          return needles.some(
+            (n) =>
+              name.includes(n) ||
+              category.includes(n) ||
+              subcategory.includes(n)
+          );
+        });
+      });
+    }
+
+    if (filters.priceRange) {
+      const { min, max } = filters.priceRange;
+      results = results.filter((p) => {
+        const services = p.marketplace?.services || [];
+        if (!services.length) return true;
+        const prices = services
+          .map((s: any) => parseFloat(String(s.price).replace(/[^\d.]/g, '')))
+          .filter((n: number) => !Number.isNaN(n));
+        if (!prices.length) return true;
+        const lowest = Math.min(...prices);
+        if (min != null && lowest < min) return false;
+        if (max != null && lowest > max) return false;
+        return true;
+      });
+    }
+
+    if (filters.rating != null) {
+      results = results.filter(
+        (p) => (p.averageRating ?? 0) >= (filters.rating as number)
+      );
+    }
+
+    if (
+      filters.location?.latitude != null &&
+      filters.location?.longitude != null
+    ) {
+      const { latitude, longitude, radius = 80 } = filters.location;
+      results = results
+        .map((p) => {
+          const lat = parseFloat(p.marketplace?.latitude);
+          const lng = parseFloat(p.marketplace?.longitude);
+          if (
+            Number.isNaN(lat) ||
+            Number.isNaN(lng) ||
+            (lat === 0 && lng === 0)
+          ) {
+            return { ...p, distance: null as number | null };
+          }
+          const distance = this.haversineKm(latitude, longitude, lat, lng);
+          return { ...p, distance };
+        })
+        .filter((p) => p.distance == null || p.distance <= radius);
+    }
+
+    const sortBy = filters.sortBy;
+    if (sortBy === 'rating' || sortBy === 'recommended') {
+      results.sort((a, b) => {
+        if (sortBy === 'recommended') {
+          const aScore = (a.averageRating ?? 0) * (a.totalReviews ?? 0);
+          const bScore = (b.averageRating ?? 0) * (b.totalReviews ?? 0);
+          return bScore - aScore;
+        }
+        return (b.averageRating ?? 0) - (a.averageRating ?? 0);
+      });
+    } else if (sortBy === 'newest') {
+      results.sort((a, b) => {
+        const aDate = new Date(
+          a.marketplace?.createdAt || a.createdAt || 0
+        ).getTime();
+        const bDate = new Date(
+          b.marketplace?.createdAt || b.createdAt || 0
+        ).getTime();
+        return bDate - aDate;
+      });
+    } else if (sortBy === 'distance' || sortBy === 'popularity') {
+      results.sort((a, b) => {
+        if (a.distance != null && b.distance != null) {
+          return a.distance - b.distance;
+        }
+        if (a.distance != null) return -1;
+        if (b.distance != null) return 1;
+        return (b.averageRating ?? 0) - (a.averageRating ?? 0);
+      });
+    }
+
+    return results;
+  }
+
+  private static haversineKm(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number
+  ): number {
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) *
+        Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
   /**
