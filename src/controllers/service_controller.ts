@@ -93,6 +93,27 @@ function parseFormBoolean(value: unknown): boolean {
   return false;
 }
 
+/** Multipart may send JSON strings for nested arrays (preferred) or already-parsed arrays. */
+function parseFormJsonArray<T = unknown>(value: unknown): T[] | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (Array.isArray(value)) return value as T[];
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? (parsed as T[]) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function parseFormNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 export const updateService = async (
   req: any,
   res: Response
@@ -108,9 +129,9 @@ export const updateService = async (
       requireDeposit,
       depositType,
       depositAmount,
-      addOns,
-      deletedAddOnIds,
     } = req.body;
+    const addOns = parseFormJsonArray(req.body.addOns);
+    const deletedAddOnIds = parseFormJsonArray<string>(req.body.deletedAddOnIds);
     const file = req.file;
 
     if (!serviceId) {
@@ -182,7 +203,8 @@ export const updateService = async (
     if (name !== undefined) updateData.name = name;
     if (category !== undefined) updateData.category = category;
     if (description !== undefined) updateData.description = description;
-    if (price !== undefined) updateData.price = Number(price);
+    const parsedPrice = parseFormNumber(price);
+    if (parsedPrice !== undefined) updateData.price = parsedPrice;
     if (duration !== undefined) updateData.duration = duration;
     if (requireDeposit !== undefined) {
       const requireDepositFlag = parseFormBoolean(requireDeposit);
@@ -405,15 +427,14 @@ export const createService = async (
     console.log('=== CREATE SERVICE REQUEST ===');
     console.log('Full request body:', JSON.stringify(req.body, null, 2));
     
-    const { marketplaceId, name, category, subcategory, categoryId, subcategoryId, description, duration, requireDeposit, depositType, addOns } =
+    const { marketplaceId, name, category, subcategory, categoryId, subcategoryId, description, duration, requireDeposit, depositType } =
       req.body;
+    const addOns = parseFormJsonArray(req.body.addOns);
     const file = req.file;
 
-    // Parse numeric values from strings
-    const price = typeof req.body.price === 'string' ? parseFloat(req.body.price) : req.body.price;
-    const depositAmount = req.body.depositAmount ? 
-      (typeof req.body.depositAmount === 'string' ? parseFloat(req.body.depositAmount) : req.body.depositAmount) : 
-      undefined;
+    // Parse numeric values from strings (multipart FormData)
+    const price = parseFormNumber(req.body.price);
+    const depositAmount = parseFormNumber(req.body.depositAmount);
 
     // Step 1: Validate all required fields
     if (
