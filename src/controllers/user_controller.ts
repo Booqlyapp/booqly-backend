@@ -649,10 +649,20 @@ export const changeUserEmailAndPhone = async (req: AuthRequest, res: Response): 
       }
     }
 
-    // Check if new phone is already taken (only if different from current and not empty)
-    if (newPhone && newPhone !== user.phone) {
-      const existingUserWithPhone = await User.findOne({ where: { phone: newPhone } });
-      if (existingUserWithPhone) {
+    // Normalize phone to E.164 (Joi also normalizes; keep this as a safety net).
+    const normalizedPhone =
+      newPhone === undefined || newPhone === null
+        ? undefined
+        : String(newPhone).trim() === ""
+          ? null
+          : `+${String(newPhone).replace(/\D/g, "")}`;
+
+    // Check if new phone is already taken (only if different from current)
+    if (normalizedPhone && normalizedPhone !== user.phone) {
+      const existingUserWithPhone = await User.findOne({
+        where: { phone: normalizedPhone },
+      });
+      if (existingUserWithPhone && existingUserWithPhone.id !== user.id) {
         return res.status(400).json({
           status: false,
           message: "Phone number is already taken",
@@ -661,11 +671,13 @@ export const changeUserEmailAndPhone = async (req: AuthRequest, res: Response): 
     }
 
     // Update email and phone
-    const updateData: any = { email: newEmail };
-    if (newPhone !== undefined) {
-      updateData.phone = newPhone || null;
+    const updateData: { email: string; phone?: string | null } = {
+      email: newEmail,
+    };
+    if (normalizedPhone !== undefined) {
+      updateData.phone = normalizedPhone;
     }
-    
+
     await user.update(updateData);
 
     return res.status(200).json({
@@ -674,7 +686,7 @@ export const changeUserEmailAndPhone = async (req: AuthRequest, res: Response): 
       data: {
         id: user.id,
         email: newEmail,
-        phone: newPhone || null,
+        phone: normalizedPhone ?? user.phone ?? null,
       },
     });
   } catch (error) {

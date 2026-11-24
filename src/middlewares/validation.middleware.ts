@@ -190,8 +190,21 @@ export const schemas = {
 
   // Change user email and phone (separate secure endpoint) - user is already authenticated
   changeUserEmailAndPhone: Joi.object({
-    newEmail: Joi.string().email().required(),
-    newPhone: Joi.string().pattern(/^\+?[1-9]\d{1,14}$/).allow('').optional(),
+    newEmail: Joi.string().trim().email({ tlds: { allow: false } }).required(),
+    // Accept formatted national numbers from the app (e.g. "+1(201) 233-4444")
+    // and normalize to E.164 before the controller runs.
+    newPhone: Joi.string().allow('').optional().custom((value, helpers) => {
+      if (value === undefined || value === null || String(value).trim() === '') {
+        return '';
+      }
+      const digits = String(value).replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 15 || digits.startsWith('0')) {
+        return helpers.error('any.invalid');
+      }
+      return `+${digits}`;
+    }).messages({
+      'any.invalid': 'Please provide a valid phone number in international format',
+    }),
   }),
 
   // Change user password (separate secure endpoint) - user is already authenticated
