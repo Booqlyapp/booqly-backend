@@ -93,8 +93,14 @@ function parseFormBoolean(value: unknown): boolean {
   return false;
 }
 
+type ServiceAddOnInput = {
+  id?: string;
+  title: string;
+  price: number | string;
+};
+
 /** Multipart may send JSON strings for nested arrays (preferred) or already-parsed arrays. */
-function parseFormJsonArray<T = unknown>(value: unknown): T[] | undefined {
+function parseFormJsonArray<T>(value: unknown): T[] | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (Array.isArray(value)) return value as T[];
   if (typeof value === "string") {
@@ -130,7 +136,7 @@ export const updateService = async (
       depositType,
       depositAmount,
     } = req.body;
-    const addOns = parseFormJsonArray(req.body.addOns);
+    const addOns = parseFormJsonArray<ServiceAddOnInput>(req.body.addOns);
     const deletedAddOnIds = parseFormJsonArray<string>(req.body.deletedAddOnIds);
     const file = req.file;
 
@@ -429,7 +435,7 @@ export const createService = async (
     
     const { marketplaceId, name, category, subcategory, categoryId, subcategoryId, description, duration, requireDeposit, depositType } =
       req.body;
-    const addOns = parseFormJsonArray(req.body.addOns);
+    const addOns = parseFormJsonArray<ServiceAddOnInput>(req.body.addOns);
     const file = req.file;
 
     // Parse numeric values from strings (multipart FormData)
@@ -581,18 +587,19 @@ export const createService = async (
         console.log('Add-on title type:', typeof addonData.title);
         console.log('Add-on price type:', typeof addonData.price);
         
-        if (addonData.title && (typeof addonData.price === 'number' || typeof addonData.price === 'string') && parseFloat(addonData.price) > 0) {
+        const addonPrice = parseFloat(addonData.price?.toString() || '0');
+        if (addonData.title && addonPrice > 0) {
           const createdAddOn = await ServiceAddOn.create({
             serviceId: newService.id,
             title: addonData.title.trim(),
-            price: parseFloat(addonData.price),
+            price: addonPrice,
             isActive: true
           });
           console.log('Created add-on:', createdAddOn.toJSON());
         } else {
           console.log('Invalid add-on data:', addonData);
           console.log('Title check:', !!addonData.title);
-          console.log('Price check:', typeof addonData.price, parseFloat(addonData.price));
+          console.log('Price check:', typeof addonData.price, addonPrice);
         }
       }
     } else {
