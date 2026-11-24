@@ -20,6 +20,7 @@ export interface DateRange {
 
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   apple_pay: 'Apple Pay',
+  google_pay: 'Google Pay',
   stripe_card: 'Stripe (Card)',
   paypal: 'PayPal',
   cash: 'Cash',
@@ -523,7 +524,7 @@ export class AdminPaymentService {
    */
   static async resolvePaymentMethod(
     paymentIntent: Stripe.PaymentIntent
-  ): Promise<'apple_pay' | 'stripe_card' | 'paypal' | 'cash' | 'other'> {
+  ): Promise<'apple_pay' | 'google_pay' | 'stripe_card' | 'paypal' | 'cash' | 'other'> {
     try {
       const expanded = await stripe.paymentIntents.retrieve(paymentIntent.id, {
         expand: ['payment_method'],
@@ -536,8 +537,11 @@ export class AdminPaymentService {
 
       if (pm.type === 'card') {
         const wallet = pm.card?.wallet?.type;
-        if (wallet === 'apple_pay' || wallet === 'google_pay') {
+        if (wallet === 'apple_pay') {
           return 'apple_pay';
+        }
+        if (wallet === 'google_pay') {
+          return 'google_pay';
         }
         return 'stripe_card';
       }

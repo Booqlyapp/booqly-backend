@@ -29,7 +29,7 @@ interface CreateAppointmentData {
   depositAmount?: number;
   remainingBalance?: number;
   assignedTeamMemberId?: string;
-  paymentMethod?: "apple_pay" | "stripe_card" | "paypal" | "cash" | "other";
+  paymentMethod?: "apple_pay" | "google_pay" | "stripe_card" | "paypal" | "cash" | "other";
   services: Array<{
     serviceId: string;
     price: number;
@@ -71,6 +71,7 @@ export const createAppointment = async (
 
     const allowedPaymentMethods = [
       "apple_pay",
+      "google_pay",
       "stripe_card",
       "paypal",
       "cash",

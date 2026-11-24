@@ -12,6 +12,7 @@ const ENUM_UPDATES = [
   `ALTER TYPE "enum_Appointments_status" ADD VALUE IF NOT EXISTS 'pending_deposit';`,
   `ALTER TYPE "enum_Appointments_status" ADD VALUE IF NOT EXISTS 'confirmed';`,
   `ALTER TYPE "enum_Appointments_status" ADD VALUE IF NOT EXISTS 'deposit_expired';`,
+  `ALTER TYPE "enum_Appointments_paymentMethod" ADD VALUE IF NOT EXISTS 'google_pay';`,
   // Web (ExternalAppointments) — match app booking statuses for provider/owner UI.
   `ALTER TYPE "enum_ExternalAppointments_status" ADD VALUE IF NOT EXISTS 'postponed';`,
   `ALTER TYPE "enum_ExternalAppointments_status" ADD VALUE IF NOT EXISTS 'availed';`,

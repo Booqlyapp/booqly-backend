@@ -17,7 +17,7 @@ interface AppointmentAttributes {
   /** True when the client chose No Preference (auto-assigned). */
   clientNoPreference?: boolean;
   paymentStatus: string | null;
-  paymentMethod?: "apple_pay" | "stripe_card" | "paypal" | "cash" | "other" | null;
+  paymentMethod?: "apple_pay" | "google_pay" | "stripe_card" | "paypal" | "cash" | "other" | null;
   status:
     | "pending"
     | "pending_deposit"
@@ -58,7 +58,7 @@ export class Appointment
   declare assignedTeamMemberId: string | null;
   declare clientNoPreference: CreationOptional<boolean>;
   declare paymentStatus: "pending" | "paid" | "failed" | "refunded" | "partially_paid";
-  declare paymentMethod?: "apple_pay" | "stripe_card" | "paypal" | "cash" | "other" | null;
+  declare paymentMethod?: "apple_pay" | "google_pay" | "stripe_card" | "paypal" | "cash" | "other" | null;
   declare status:
     | "pending"
     | "pending_deposit"
@@ -136,7 +136,7 @@ export default function initAppointment(sequelize: Sequelize) {
         defaultValue: "pending",
       },
       paymentMethod: {
-        type: DataTypes.ENUM("apple_pay", "stripe_card", "paypal", "cash", "other"),
+        type: DataTypes.ENUM("apple_pay", "google_pay", "stripe_card", "paypal", "cash", "other"),
         allowNull: true,
       },
       status: {
