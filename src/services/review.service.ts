@@ -4,7 +4,7 @@ import { User } from '../models/user_model';
 import { Appointment } from '../models/appointment_model';
 import { SubscriptionService } from './subscription.service';
 import { NotificationService } from './notification.service';
-import { Op } from 'sequelize';
+import { Op, Sequelize } from 'sequelize';
 
 export class ReviewService {
 
@@ -1198,7 +1198,11 @@ export class ReviewService {
             attributes: ['id', 'name', 'email', 'profilePic'],
           },
         ],
-        order: [['createdAt', 'DESC']],
+        // Match display date (respondedAt || updatedAt) so latest provider→client
+        // ratings stay at the top of the client's "Reviews Left For Me" list.
+        order: [
+          [Sequelize.literal('COALESCE("respondedAt", "updatedAt", "createdAt")'), 'DESC'],
+        ],
         limit,
         offset,
       });
