@@ -1200,8 +1200,14 @@ export class ReviewService {
         ],
         // Match display date (respondedAt || updatedAt) so latest provider→client
         // ratings stay at the top of the client's "Reviews Left For Me" list.
+        // Qualify with Reviews.* — joined Users also have createdAt/updatedAt.
         order: [
-          [Sequelize.literal('COALESCE("respondedAt", "updatedAt", "createdAt")'), 'DESC'],
+          [
+            Sequelize.literal(
+              'COALESCE("Reviews"."respondedAt", "Reviews"."updatedAt", "Reviews"."createdAt")'
+            ),
+            'DESC',
+          ],
         ],
         limit,
         offset,

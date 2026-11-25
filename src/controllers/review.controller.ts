@@ -74,10 +74,11 @@ export const createProviderResponse = async (req: AuthRequest, res: Response): P
     const providerId = req.user.id;
     const { clientId, appointmentId, providerRating, providerResponse } = req.body;
 
-    if (!clientId || !appointmentId || !providerRating || !providerResponse) {
+    // Text/response is optional — only client, appointment, and rating are required.
+    if (!clientId || !appointmentId || !providerRating) {
       res.status(400).json({
         status: false,
-        message: 'Client ID, appointment ID, rating, and response are required',
+        message: 'Client ID, appointment ID, and rating are required',
       });
       return;
     }
@@ -87,7 +88,8 @@ export const createProviderResponse = async (req: AuthRequest, res: Response): P
       clientId,
       appointmentId,
       providerRating,
-      providerResponse,
+      providerResponse:
+        typeof providerResponse === 'string' ? providerResponse.trim() : '',
     });
 
     res.status(201).json({
@@ -431,10 +433,11 @@ export const respondToReview = async (req: AuthRequest, res: Response): Promise<
     const { reviewId } = req.params;
     const { response, providerRating } = req.body;
 
-    if (!response) {
+    // Response text is optional (stars-only reviews are allowed).
+    if (response !== undefined && response !== null && typeof response !== 'string') {
       res.status(400).json({
         status: false,
-        message: 'Response content is required',
+        message: 'Response must be a string',
       });
       return;
     }
@@ -448,7 +451,23 @@ export const respondToReview = async (req: AuthRequest, res: Response): Promise<
       return;
     }
 
-    const review = await ReviewService.respondToReview(reviewId, providerId, response, providerRating);
+    if (
+      (response === undefined || response === null) &&
+      providerRating === undefined
+    ) {
+      res.status(400).json({
+        status: false,
+        message: 'Rating or response is required',
+      });
+      return;
+    }
+
+    const review = await ReviewService.respondToReview(
+      reviewId,
+      providerId,
+      typeof response === 'string' ? response.trim() : '',
+      providerRating
+    );
 
     res.status(200).json({
       status: true,
