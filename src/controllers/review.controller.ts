@@ -774,7 +774,10 @@ export const getReviewsForClient = async (req: AuthRequest, res: Response): Prom
     console.error('Error fetching reviews for client:', error);
     res.status(500).json({
       status: false,
-      message: 'Failed to fetch reviews for client',
+      message:
+        error instanceof Error
+          ? error.message
+          : 'Failed to fetch reviews for client',
     });
   }
 };

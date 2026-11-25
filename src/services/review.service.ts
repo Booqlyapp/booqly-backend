@@ -1175,78 +1175,73 @@ export class ReviewService {
         reviewWhere.id = { [Op.notIn]: hiddenReviewIds };
       }
 
-      // Find reviews where the client received a provider rating
+      // No joins here — nested includes + COALESCE order was throwing 500s in prod.
       const { count, rows: reviews } = await Review.findAndCountAll({
         where: reviewWhere,
-        include: [
-          {
-            model: User,
-            as: 'provider',
-            attributes: ['id', 'name', 'email', 'profilePic', 'marketplaceId'],
-            include: [
-              {
-                model: Marketplace,
-                as: 'marketplace',
-                attributes: ['id', 'businessName'],
-                required: false,
-              },
-            ],
-          },
-          {
-            model: User,
-            as: 'client',
-            attributes: ['id', 'name', 'email', 'profilePic'],
-          },
-        ],
-        // Match display date (respondedAt || updatedAt) so latest provider→client
-        // ratings stay at the top of the client's "Reviews Left For Me" list.
-        // Qualify with Reviews.* — joined Users also have createdAt/updatedAt.
         order: [
-          [
-            Sequelize.literal(
-              'COALESCE("Reviews"."respondedAt", "Reviews"."updatedAt", "Reviews"."createdAt")'
-            ),
-            'DESC',
-          ],
+          ['respondedAt', 'DESC'],
+          ['updatedAt', 'DESC'],
+          ['createdAt', 'DESC'],
         ],
         limit,
         offset,
       });
 
-      // Fallback: marketplace may be linked via Marketplace.userId instead of User.marketplaceId
-      const providerIdsNeedingName = reviews
-        .filter((review) => {
-          const provider = (review as any).provider;
-          const name = provider?.name?.trim();
-          const business = provider?.marketplace?.businessName?.trim();
-          return !name && !business && !!review.providerId;
-        })
-        .map((review) => review.providerId);
+      const providerIds = [
+        ...new Set(
+          reviews
+            .map((review) => review.providerId)
+            .filter((id): id is string => !!id)
+        ),
+      ];
+      const clientIds = [
+        ...new Set(
+          reviews
+            .map((review) => review.clientId)
+            .filter((id): id is string => !!id)
+        ),
+      ];
 
+      const [providers, clients, marketplaces] = await Promise.all([
+        providerIds.length
+          ? User.findAll({
+              where: { id: { [Op.in]: providerIds } },
+              attributes: ['id', 'name', 'email', 'profilePic', 'marketplaceId'],
+            })
+          : Promise.resolve([]),
+        clientIds.length
+          ? User.findAll({
+              where: { id: { [Op.in]: clientIds } },
+              attributes: ['id', 'name', 'email', 'profilePic'],
+            })
+          : Promise.resolve([]),
+        providerIds.length
+          ? Marketplace.findAll({
+              where: { userId: { [Op.in]: providerIds } },
+              attributes: ['userId', 'businessName'],
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const providerById = new Map(
+        providers.map((user) => [user.id, user.toJSON ? user.toJSON() : user])
+      );
+      const clientById = new Map(
+        clients.map((user) => [user.id, user.toJSON ? user.toJSON() : user])
+      );
       const marketplaceByUserId = new Map<string, string>();
-      if (providerIdsNeedingName.length > 0) {
-        const uniqueIds = [...new Set(providerIdsNeedingName)];
-        const marketplaces = await Marketplace.findAll({
-          where: { userId: { [Op.in]: uniqueIds } },
-          attributes: ['userId', 'businessName'],
-        });
-        for (const mp of marketplaces) {
-          if (mp.userId && mp.businessName) {
-            marketplaceByUserId.set(mp.userId, mp.businessName);
-          }
+      for (const mp of marketplaces) {
+        if (mp.userId && mp.businessName) {
+          marketplaceByUserId.set(mp.userId, mp.businessName);
         }
       }
 
-      // Transform the reviews to focus on provider ratings
       const providerReviews = reviews.map((review) => {
-        const provider = (review as any).provider;
-        const providerJson = provider?.toJSON ? provider.toJSON() : provider;
+        const providerJson = providerById.get(review.providerId) as any;
+        const clientJson = clientById.get(review.clientId) as any;
         const fallbackBusiness = marketplaceByUserId.get(review.providerId);
         const displayName =
-          providerJson?.name?.trim() ||
-          providerJson?.marketplace?.businessName?.trim() ||
-          fallbackBusiness ||
-          null;
+          providerJson?.name?.trim() || fallbackBusiness || null;
 
         return {
           id: review.id,
@@ -1255,17 +1250,15 @@ export class ReviewService {
           appointmentId: review.appointmentId,
           rating: review.providerRating,
           comment: review.providerResponse,
-          createdAt: review.respondedAt || review.updatedAt,
+          createdAt: review.respondedAt || review.updatedAt || review.createdAt,
           updatedAt: review.updatedAt,
           provider: providerJson
             ? {
                 ...providerJson,
-                // Ensure clients always see a usable provider/business name
                 name: displayName || 'Provider',
-                marketplace: providerJson.marketplace ||
-                  (fallbackBusiness
-                    ? { businessName: fallbackBusiness }
-                    : null),
+                marketplace: fallbackBusiness
+                  ? { businessName: fallbackBusiness }
+                  : null,
               }
             : displayName
               ? {
@@ -1276,12 +1269,17 @@ export class ReviewService {
                     : null,
                 }
               : null,
-          client: (review as any).client,
+          client: clientJson || null,
           isPublic: true,
         };
       });
 
-      // Calculate statistics for all client reviews (not just paginated)
+      providerReviews.sort((a, b) => {
+        const aTime = new Date(a.createdAt || 0).getTime();
+        const bTime = new Date(b.createdAt || 0).getTime();
+        return bTime - aTime;
+      });
+
       const allClientReviews = await Review.findAll({
         where: {
           clientId,
@@ -1293,9 +1291,13 @@ export class ReviewService {
       });
 
       const totalReviews = allClientReviews.length;
-      const averageRating = totalReviews > 0 
-        ? allClientReviews.reduce((sum, review) => sum + (review.providerRating || 0), 0) / totalReviews
-        : 0;
+      const averageRating =
+        totalReviews > 0
+          ? allClientReviews.reduce(
+              (sum, review) => sum + (review.providerRating || 0),
+              0
+            ) / totalReviews
+          : 0;
 
       const ratingDistribution: Record<number, number> = {
         1: 0,
@@ -1314,7 +1316,7 @@ export class ReviewService {
       return {
         reviews: providerReviews,
         statistics: {
-          averageRating: Math.round(averageRating * 10) / 10, // Round to 1 decimal place
+          averageRating: Math.round(averageRating * 10) / 10,
           totalReviews,
           ratingDistribution,
         },
@@ -1327,7 +1329,8 @@ export class ReviewService {
       };
     } catch (error) {
       console.error('Error fetching reviews for client:', error);
-      throw new Error('Failed to fetch reviews for client');
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to fetch reviews for client: ${detail}`);
     }
   }
 
