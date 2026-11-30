@@ -2070,19 +2070,45 @@ export class ProviderAnalyticsService {
     months = 6
   ): Promise<Array<{ month: string; revenue: number; bookings: number }>> {
     const today = new Date();
-    const rows = [];
-    for (let index = months - 1; index >= 0; index -= 1) {
-      const start = new Date(today.getFullYear(), today.getMonth() - index, 1, 0, 0, 0, 0);
-      const end = new Date(today.getFullYear(), today.getMonth() - index + 1, 0, 23, 59, 59, 999);
-      const range = { startDate: start, endDate: end, preset: "month" as const };
-      const [revenue, bookings] = await Promise.all([
+    const monthTasks = Array.from({ length: months }, (_, offset) => {
+      const index = months - 1 - offset;
+      const start = new Date(
+        today.getFullYear(),
+        today.getMonth() - index,
+        1,
+        0,
+        0,
+        0,
+        0
+      );
+      const end = new Date(
+        today.getFullYear(),
+        today.getMonth() - index + 1,
+        0,
+        23,
+        59,
+        59,
+        999
+      );
+      const range = {
+        startDate: start,
+        endDate: end,
+        preset: "month" as const,
+      };
+      return Promise.all([
         this.sumCompletedRevenue(marketplaceId, range, assignedTeamMemberId),
-        this.countCompletedAppointments(marketplaceId, range, assignedTeamMemberId),
-      ]);
-      const month = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
-      rows.push({ month, revenue, bookings });
-    }
-    return rows;
+        this.countCompletedAppointments(
+          marketplaceId,
+          range,
+          assignedTeamMemberId
+        ),
+      ]).then(([revenue, bookings]) => ({
+        month: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`,
+        revenue,
+        bookings,
+      }));
+    });
+    return Promise.all(monthTasks);
   }
 
   static async getServiceInsight(

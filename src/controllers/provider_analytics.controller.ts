@@ -285,28 +285,42 @@ export const getProviderAnalytics = async (
       bookingStatus: filters.bookingStatus,
       bookingStatuses: filters.bookingStatuses,
     };
+    const earningsTeamMemberId =
+      filters.teamMemberId && filters.teamMemberId !== "owner"
+        ? filters.teamMemberId
+        : undefined;
 
-    const analytics = access.hasAdvanced
-      ? await ProviderAnalyticsService.getAdvancedAnalytics(
+    // Run independent aggregations in parallel — sequential awaits were
+    // stacking analytics + Stripe + comparison + monthly trend latency.
+    const [analytics, earnings, payouts, earningsComparison, monthlyTrend] =
+      await Promise.all([
+        access.hasAdvanced
+          ? ProviderAnalyticsService.getAdvancedAnalytics(
+              marketplaceId,
+              filters.dateRange,
+              analyticsOptions
+            )
+          : ProviderAnalyticsService.getBasicAnalytics(
+              marketplaceId,
+              filters.dateRange,
+              analyticsOptions
+            ),
+        ProviderAnalyticsService.getEarningsSummary(marketplaceId, {
+          assignedTeamMemberId: earningsTeamMemberId,
+        }),
+        ProviderAnalyticsService.getStripePayoutHistory(uid),
+        ProviderAnalyticsService.compareCompletedRevenue(
           marketplaceId,
           filters.dateRange,
-          analyticsOptions
-        )
-      : await ProviderAnalyticsService.getBasicAnalytics(
-          marketplaceId,
-          filters.dateRange,
-          analyticsOptions
-        );
-
-    const [earnings, payouts] = await Promise.all([
-      ProviderAnalyticsService.getEarningsSummary(marketplaceId, {
-        assignedTeamMemberId:
-          filters.teamMemberId && filters.teamMemberId !== "owner"
-            ? filters.teamMemberId
-            : undefined,
-      }),
-      ProviderAnalyticsService.getStripePayoutHistory(uid),
-    ]);
+          earningsTeamMemberId
+        ),
+        access.hasAdvanced
+          ? ProviderAnalyticsService.getMonthlyTrend(
+              marketplaceId,
+              earningsTeamMemberId
+            )
+          : Promise.resolve(null),
+      ]);
 
     res.status(200).json({
       status: true,
@@ -322,21 +336,8 @@ export const getProviderAnalytics = async (
         },
         earnings,
         payouts,
-        earningsComparison: await ProviderAnalyticsService.compareCompletedRevenue(
-          marketplaceId,
-          filters.dateRange,
-          filters.teamMemberId && filters.teamMemberId !== "owner"
-            ? filters.teamMemberId
-            : undefined
-        ),
-        monthlyTrend: access.hasAdvanced
-          ? await ProviderAnalyticsService.getMonthlyTrend(
-              marketplaceId,
-              filters.teamMemberId && filters.teamMemberId !== "owner"
-                ? filters.teamMemberId
-                : undefined
-            )
-          : null,
+        earningsComparison,
+        monthlyTrend,
         restricted: access.hasAdvanced
           ? null
           : {
