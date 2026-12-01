@@ -194,36 +194,55 @@ export class ProviderAnalyticsService {
       bookingStatuses: options?.bookingStatuses,
     };
 
+    // Attributes only — User join was unused for aggregates and slowed every load.
     const appointments = await Appointment.findAll({
       where: buildAppointmentWhere(marketplaceId, filters) as any,
-      include: [
-        {
-          model: User,
-          as: "user",
-          attributes: ["id", "name", "email"],
-          // LEFT JOIN — never drop bookings if the client row is missing/soft-deleted
-          required: false,
-        },
-      ],
+      attributes: ["id", "userId", "status", "price", "dateTime", "serviceId", "assignedTeamMemberId"],
+      raw: true,
     });
 
+    const basic = await this.buildBasicAnalyticsFromRows(
+      marketplaceId,
+      appointments as any[]
+    );
+    // Preserve pre-perf behavior: revenueOverTime always uses completed bookings
+    // even when a cancelled/no-show status filter is applied to overview counts.
+    const revenueOverTime = await this.getRevenueOverTime(marketplaceId, filters);
+    return { ...basic, revenueOverTime };
+  }
+
+  /** Shared in-memory aggregation used by solo + suite to avoid double scans. */
+  private static async buildBasicAnalyticsFromRows(
+    marketplaceId: string,
+    appointments: Array<{
+      userId?: string | null;
+      status?: string | null;
+      price?: number | string | null;
+      dateTime?: Date | string | null;
+    }>
+  ): Promise<BasicAnalytics> {
     const totalBookings = appointments.length;
     const completed = appointments.filter((a) => a.status === COMPLETED);
-    const totalRevenue = completed.reduce((sum, apt) => sum + Number(apt.price), 0);
+    const totalRevenue = completed.reduce(
+      (sum, apt) => sum + Number(apt.price || 0),
+      0
+    );
 
     const clientIdsArray = Array.from(
-      new Set(appointments.map((apt) => apt.userId))
+      new Set(
+        appointments
+          .map((apt) => apt.userId)
+          .filter((id): id is string => Boolean(id))
+      )
     );
     const totalClientCount = clientIdsArray.length;
 
-    // PRD: returning clients = clients with more than one completed appointment
-    // (lifetime with this marketplace), among clients active in the period.
     const completedCounts =
       clientIdsArray.length > 0
         ? ((await Appointment.findAll({
-          where: {
-            marketplaceId,
-            userId: { [Op.in]: clientIdsArray },
+            where: {
+              marketplaceId,
+              userId: { [Op.in]: clientIdsArray },
               status: COMPLETED,
             },
             attributes: [
@@ -231,7 +250,7 @@ export class ProviderAnalyticsService {
               [Sequelize.fn("COUNT", Sequelize.col("id")), "cnt"],
             ],
             group: ["userId"],
-          raw: true,
+            raw: true,
           })) as any[])
         : [];
 
@@ -240,7 +259,9 @@ export class ProviderAnalyticsService {
         .filter((r) => parseInt(r.cnt || "0", 10) > 1)
         .map((r) => r.userId)
     );
-    const repeatClients = clientIdsArray.filter((id) => returningIds.has(id)).length;
+    const repeatClients = clientIdsArray.filter((id) =>
+      returningIds.has(id)
+    ).length;
     const newClients = totalClientCount - repeatClients;
     const repeatClientRate =
       totalClientCount > 0 ? (repeatClients / totalClientCount) * 100 : 0;
@@ -253,10 +274,24 @@ export class ProviderAnalyticsService {
       postponed: appointments.filter((apt) => apt.status === "postponed").length,
     };
 
-    const revenueOverTime = await this.getRevenueOverTime(
-      marketplaceId,
-      filters
-    );
+    // Derive from already-loaded rows — avoids a second grouped SQL scan.
+    const byDate = new Map<string, { revenue: number; bookings: number }>();
+    for (const apt of completed) {
+      const raw = apt.dateTime ? new Date(apt.dateTime as any) : null;
+      if (!raw || Number.isNaN(raw.getTime())) continue;
+      const key = formatYmd(raw);
+      const prev = byDate.get(key) || { revenue: 0, bookings: 0 };
+      prev.revenue += Number(apt.price || 0);
+      prev.bookings += 1;
+      byDate.set(key, prev);
+    }
+    const revenueOverTime = Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, v]) => ({
+        date,
+        revenue: v.revenue,
+        bookings: v.bookings,
+      }));
 
     return {
       overview: {
@@ -298,32 +333,98 @@ export class ProviderAnalyticsService {
       bookingStatuses: options?.bookingStatuses,
     };
 
-    const basicAnalytics = await this.getBasicAnalytics(
-      marketplaceId,
-      filters.dateRange,
-      {
-        assignedTeamMemberId: options?.assignedTeamMemberId,
-        serviceId: options?.serviceId,
-        bookingStatus: options?.bookingStatus,
-        bookingStatuses: options?.bookingStatuses,
-      }
-    );
+    // One period scan for solo Premium — every advanced section reuses these rows.
+    const appointments = (await Appointment.findAll({
+      where: buildAppointmentWhere(marketplaceId, filters) as any,
+      attributes: [
+        "id",
+        "userId",
+        "status",
+        "price",
+        "dateTime",
+        "serviceId",
+        "assignedTeamMemberId",
+      ],
+      raw: true,
+    })) as any[];
 
-    const [
-      revenueByService,
-      revenueByClient,
-      topServices,
-      retentionMetrics,
-      trends,
-      clientGrowth,
-    ] = await Promise.all([
-      this.getRevenueByService(marketplaceId, filters),
-      this.getRevenueByClient(marketplaceId, filters),
-      this.getTopServices(marketplaceId, filters, 5),
-      this.getRetentionMetrics(marketplaceId, filters),
-      this.getTrends(marketplaceId, filters),
-      this.getClientGrowth(marketplaceId, filters),
-    ]);
+    const basicFromRows = await this.buildBasicAnalyticsFromRows(
+      marketplaceId,
+      appointments
+    );
+    // Same as getBasicAnalytics: chart always reflects completed revenue.
+    const revenueOverTime = await this.getRevenueOverTime(marketplaceId, filters);
+    const basicAnalytics = { ...basicFromRows, revenueOverTime };
+
+    const retentionMetrics = {
+      totalClients: basicAnalytics.overview.totalClientCount,
+      newClients: basicAnalytics.overview.newClients,
+      returningClients: basicAnalytics.overview.repeatClients,
+      retentionRate: basicAnalytics.overview.repeatClientRate,
+    };
+
+    // revenueByClient + topServices historically forced completed regardless of
+    // the overview status filter.
+    // revenueByService: single bookingStatus cancelled/no_show → those rows;
+    // otherwise completed (including bookingStatuses-only filters — HEAD overwrote
+    // multi-status with COMPLETED inside getRevenueByService).
+    const singleNonCompletedStatus =
+      filters.bookingStatus === "cancelled" ||
+      filters.bookingStatus === "no_show";
+    const needsSeparateCompleted =
+      singleNonCompletedStatus ||
+      Boolean(
+        filters.bookingStatuses &&
+          filters.bookingStatuses.length > 0 &&
+          !filters.bookingStatuses.includes("completed")
+      );
+
+    const completedAppointments = needsSeparateCompleted
+      ? ((await Appointment.findAll({
+          where: buildAppointmentWhere(marketplaceId, {
+            ...filters,
+            bookingStatus: "completed",
+            bookingStatuses: null,
+          }) as any,
+          attributes: [
+            "id",
+            "userId",
+            "status",
+            "price",
+            "dateTime",
+            "serviceId",
+            "assignedTeamMemberId",
+          ],
+          raw: true,
+        })) as any[])
+      : appointments.filter((a) => a.status === COMPLETED);
+
+    const [revenueByService, revenueByClient, trends, clientGrowth] =
+      await Promise.all([
+        singleNonCompletedStatus
+          ? this.buildRevenueByServiceFromRows(appointments, {
+              completedOnly: false,
+            })
+          : this.buildRevenueByServiceFromRows(
+              needsSeparateCompleted ? completedAppointments : appointments,
+              { completedOnly: true }
+            ),
+        this.buildRevenueByClientFromRows(completedAppointments),
+        this.getTrendsFromCurrent(marketplaceId, filters, basicAnalytics),
+        this.getClientGrowthFromRows(marketplaceId, appointments),
+      ]);
+
+    const topServices = await this.getTopServicesFromAppointmentRows(
+      marketplaceId,
+      completedAppointments,
+      // Top services always ranked from completed revenue rows.
+      singleNonCompletedStatus
+        ? await this.buildRevenueByServiceFromRows(completedAppointments, {
+            completedOnly: true,
+          })
+        : revenueByService,
+      5
+    );
 
     return {
       ...basicAnalytics,
@@ -351,16 +452,56 @@ export class ProviderAnalyticsService {
     const week = resolveAnalyticsDateRange({ period: "week", now });
     const month = resolveAnalyticsDateRange({ period: "month", now });
 
-    const [t, w, m, todayCompletedCount] = await Promise.all([
-      this.sumCompletedRevenue(marketplaceId, today, options?.assignedTeamMemberId),
-      this.sumCompletedRevenue(marketplaceId, week, options?.assignedTeamMemberId),
-      this.sumCompletedRevenue(marketplaceId, month, options?.assignedTeamMemberId),
-      this.countCompletedAppointments(
-        marketplaceId,
-        today,
-        options?.assignedTeamMemberId
-      ),
-    ]);
+    // Week can cross a month boundary (e.g. Mon Nov 30 – Sun Dec 6) — span
+    // must cover BOTH week and month, not assume week ⊆ month.
+    const spanStart =
+      week.startDate.getTime() < month.startDate.getTime()
+        ? week.startDate
+        : month.startDate;
+    const spanEnd =
+      week.endDate.getTime() > month.endDate.getTime()
+        ? week.endDate
+        : month.endDate;
+
+    const where: Record<string, unknown> = {
+      marketplaceId,
+      status: COMPLETED,
+      dateTime: { [Op.between]: [spanStart, spanEnd] },
+    };
+    if (options?.assignedTeamMemberId === "owner") {
+      where.assignedTeamMemberId = null;
+    } else if (options?.assignedTeamMemberId) {
+      where.assignedTeamMemberId = options.assignedTeamMemberId;
+    }
+
+    const rows = (await Appointment.findAll({
+      where: where as any,
+      attributes: ["dateTime", "price"],
+      raw: true,
+    })) as Array<{ dateTime: Date | string; price: number | string }>;
+
+    let t = 0;
+    let w = 0;
+    let m = 0;
+    let todayCompletedCount = 0;
+    const todayStart = today.startDate.getTime();
+    const todayEnd = today.endDate.getTime();
+    const weekStart = week.startDate.getTime();
+    const weekEnd = week.endDate.getTime();
+    const monthStart = month.startDate.getTime();
+    const monthEnd = month.endDate.getTime();
+
+    for (const row of rows) {
+      const when = new Date(row.dateTime).getTime();
+      if (Number.isNaN(when)) continue;
+      const price = Number(row.price || 0);
+      if (when >= monthStart && when <= monthEnd) m += price;
+      if (when >= weekStart && when <= weekEnd) w += price;
+      if (when >= todayStart && when <= todayEnd) {
+        t += price;
+        todayCompletedCount += 1;
+      }
+    }
 
     return { today: t, thisWeek: w, thisMonth: m, todayCompletedCount };
   }
@@ -370,19 +511,51 @@ export class ProviderAnalyticsService {
     range: AnalyticsDateRange,
     assignedTeamMemberId?: string
   ): Promise<{ current: number; previous: number; changePercent: number | null }> {
-    const current = await this.sumCompletedRevenue(
-        marketplaceId,
-      range,
-      assignedTeamMemberId
-    );
-    const previous = await this.sumCompletedRevenue(
+    const previous = previousPeriodRange(range);
+    const spanStart =
+      previous.startDate.getTime() < range.startDate.getTime()
+        ? previous.startDate
+        : range.startDate;
+    const spanEnd =
+      previous.endDate.getTime() > range.endDate.getTime()
+        ? previous.endDate
+        : range.endDate;
+
+    const where: Record<string, unknown> = {
       marketplaceId,
-      previousPeriodRange(range),
-      assignedTeamMemberId
-    );
+      status: COMPLETED,
+      dateTime: { [Op.between]: [spanStart, spanEnd] },
+    };
+    if (assignedTeamMemberId === "owner") {
+      where.assignedTeamMemberId = null;
+    } else if (assignedTeamMemberId) {
+      where.assignedTeamMemberId = assignedTeamMemberId;
+    }
+
+    const rows = (await Appointment.findAll({
+      where: where as any,
+      attributes: ["dateTime", "price"],
+      raw: true,
+    })) as Array<{ dateTime: Date | string; price: number | string }>;
+
+    let current = 0;
+    let prevTotal = 0;
+    const curStart = range.startDate.getTime();
+    const curEnd = range.endDate.getTime();
+    const prevStart = previous.startDate.getTime();
+    const prevEnd = previous.endDate.getTime();
+
+    for (const row of rows) {
+      const when = new Date(row.dateTime).getTime();
+      if (Number.isNaN(when)) continue;
+      const price = Number(row.price || 0);
+      if (when >= curStart && when <= curEnd) current += price;
+      if (when >= prevStart && when <= prevEnd) prevTotal += price;
+    }
+
     const changePercent =
-      previous === 0 ? null : ((current - previous) / previous) * 100;
-    return { current, previous, changePercent };
+      prevTotal === 0 ? null : ((current - prevTotal) / prevTotal) * 100;
+    return { current, previous: prevTotal, changePercent };
   }
 
   static async getProClients(
@@ -630,7 +803,9 @@ export class ProviderAnalyticsService {
   /** PRD: Stripe payout history for the marketplace owner Connect account. */
   static async getStripePayoutHistory(
     ownerUserId: string,
-    limit = 20
+    limit = 20,
+    /** Dashboard should stay fast; dedicated payouts route can wait longer. */
+    timeoutMs = 3000
   ): Promise<
     Array<{
       id: string;
@@ -651,13 +826,34 @@ export class ProviderAnalyticsService {
 
     try {
       const accountId = owner.stripeConnectAccountId;
-      const [payouts, bankLast4] = await Promise.all([
-        stripe.payouts.list(
-          { limit: Math.min(limit, 50) },
-          { stripeAccount: accountId }
-        ),
-        this.getPayoutBankLast4(accountId),
+      // Stripe Connect RTT can exceed 20s on flaky networks; don't block the
+      // whole analytics dashboard on payout decoration.
+      const payoutsPromise = stripe.payouts.list(
+        { limit: Math.min(limit, 50) },
+        { stripeAccount: accountId }
+      );
+      // Start bank lookup in parallel with payouts (same as pre-perf behavior).
+      const bankPromise = this.getPayoutBankLast4(accountId);
+      const timedOut = new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), Math.max(500, timeoutMs));
+      });
+      const payouts = await Promise.race([payoutsPromise, timedOut]);
+      if (!payouts) {
+        console.warn(
+          `Stripe payout history timed out after ${timeoutMs}ms — returning empty list`
+        );
+        return [];
+      }
+
+      // Bank last4 is decoration — race remaining budget, do not block forever.
+      const bankBudgetMs = Math.max(800, Math.min(timeoutMs, 5000));
+      const bankLast4 = await Promise.race([
+        bankPromise,
+        new Promise<null>((resolve) => {
+          setTimeout(() => resolve(null), bankBudgetMs);
+        }),
       ]);
+
       return payouts.data.map((p) => ({
         id: p.id,
         amount: p.amount / 100,
@@ -795,39 +991,64 @@ export class ProviderAnalyticsService {
       }>;
     };
   }> {
-    const marketplace = await Marketplace.findByPk(marketplaceId);
     const personFilter = filters.teamMemberId || undefined;
-    const basic = await this.getBasicAnalytics(marketplaceId, filters.dateRange, {
-      assignedTeamMemberId: personFilter,
-      serviceId: filters.serviceId || undefined,
+    const now = new Date();
+
+    // One period appointment scan shared by overview + team + payments.
+    // (Old path ran getBasicAnalytics AND a second suiteWide findAll.)
+    const suiteWideWhere = buildAppointmentWhere(marketplaceId, {
+      dateRange: filters.dateRange,
+      serviceId: filters.serviceId,
       bookingStatus: filters.bookingStatus,
     });
 
-    const now = new Date();
-    const upcomingAppointments = await Appointment.count({
-      where: {
-        marketplaceId,
-        status: "pending",
-        dateTime: { [Op.gte]: now },
-        ...(filters.teamMemberId === "owner"
-          ? { assignedTeamMemberId: null }
-          : filters.teamMemberId
-            ? { assignedTeamMemberId: filters.teamMemberId }
-            : {}),
-      },
-    });
-
-    const teamMembers = await User.findAll({
-      where: {
-        teamOwnerId: ownerUserId,
-        isTeamMember: true,
-      },
-      attributes: ["id", "name", "profilePic"],
-    });
-
-    const owner = await User.findByPk(ownerUserId, {
-      attributes: ["id", "name", "businessName", "profilePic"],
-    });
+    const [
+      marketplace,
+      suiteWide,
+      upcomingAppointments,
+      teamMembers,
+      owner,
+      ratingByMemberKey,
+    ] = await Promise.all([
+      Marketplace.findByPk(marketplaceId),
+      Appointment.findAll({
+        where: suiteWideWhere as any,
+        attributes: [
+          "id",
+          "userId",
+          "status",
+          "price",
+          "dateTime",
+          "serviceId",
+          "assignedTeamMemberId",
+          "clientNoPreference",
+        ],
+        raw: true,
+      }),
+      Appointment.count({
+        where: {
+          marketplaceId,
+          status: "pending",
+          dateTime: { [Op.gte]: now },
+          ...(filters.teamMemberId === "owner"
+            ? { assignedTeamMemberId: null }
+            : filters.teamMemberId
+              ? { assignedTeamMemberId: filters.teamMemberId }
+              : {}),
+        },
+      }),
+      User.findAll({
+        where: {
+          teamOwnerId: ownerUserId,
+          isTeamMember: true,
+        },
+        attributes: ["id", "name", "profilePic"],
+      }),
+      User.findByPk(ownerUserId, {
+        attributes: ["id", "name", "businessName", "profilePic"],
+      }),
+      this.getMemberRatingsByMarketplace(marketplaceId),
+    ]);
 
     const membersForPerf: Array<{
       id: string | null;
@@ -849,40 +1070,57 @@ export class ProviderAnalyticsService {
       })),
     ];
 
-    // Team breakdown always suite-wide for the period (PRD: total alongside members).
     // Person filter scopes overview/payments totals only.
-    const suiteWide = await Appointment.findAll({
-      where: buildAppointmentWhere(marketplaceId, {
-        dateRange: filters.dateRange,
-        serviceId: filters.serviceId,
-        bookingStatus: filters.bookingStatus,
-      }) as any,
+    const scopedRows = suiteWide.filter((a) => {
+      if (filters.teamMemberId === "owner") {
+        return a.assignedTeamMemberId == null;
+      }
+      if (filters.teamMemberId) {
+        return a.assignedTeamMemberId === filters.teamMemberId;
+      }
+      return true;
     });
-
-    const teamPerformance = await Promise.all(
-      membersForPerf.map(async (m) => {
-        const memberAppts = suiteWide.filter((a) =>
-          m.isOwner
-            ? a.assignedTeamMemberId == null
-            : a.assignedTeamMemberId === m.id
-        );
-        const completed = memberAppts.filter((a) => a.status === COMPLETED);
-        const revenue = completed.reduce((s, a) => s + Number(a.price), 0);
-        const rating = await this.getMemberRating(
-          marketplaceId,
-          m.isOwner ? null : m.id
-        );
-        return {
-          teamMemberId: m.id,
-          name: m.name,
-          profilePic: m.profilePic,
-          bookings: memberAppts.length,
-          revenue,
-          rating,
-          isOwner: m.isOwner,
-        };
-      })
+    // Overview/payments use person-scoped rows; client retention stays suite-wide
+    // (old getRetentionMetrics omitted teamMemberId).
+    const suiteClientIds = Array.from(
+      new Set(
+        suiteWide
+          .map((a) => a.userId)
+          .filter((id): id is string => Boolean(id))
+      )
     );
+    const [basic, suiteRetention] = await Promise.all([
+      this.buildBasicAnalyticsFromRows(marketplaceId, scopedRows as any[]),
+      personFilter
+        ? this.getRetentionMetricsFromClientIds(marketplaceId, suiteClientIds)
+        : Promise.resolve(null),
+    ]);
+    const clientRetention = suiteRetention || {
+      totalClients: basic.overview.totalClientCount,
+      newClients: basic.overview.newClients,
+      returningClients: basic.overview.repeatClients,
+      retentionRate: basic.overview.repeatClientRate,
+    };
+
+    const teamPerformance = membersForPerf.map((m) => {
+      const memberAppts = suiteWide.filter((a) =>
+        m.isOwner
+          ? a.assignedTeamMemberId == null
+          : a.assignedTeamMemberId === m.id
+      );
+      const completed = memberAppts.filter((a) => a.status === COMPLETED);
+      const revenue = completed.reduce((s, a) => s + Number(a.price), 0);
+      const ratingKey = m.isOwner ? "owner" : String(m.id);
+      return {
+        teamMemberId: m.id,
+        name: m.name,
+        profilePic: m.profilePic,
+        bookings: memberAppts.length,
+        revenue,
+        rating: ratingByMemberKey.get(ratingKey) ?? null,
+        isOwner: m.isOwner,
+      };
+    });
 
     // Occupancy: each team member + owner = station; occupied if pending/availed
     // appointment overlapping "now" (or any booking today if none current).
@@ -890,28 +1128,6 @@ export class ProviderAnalyticsService {
     dayStart.setHours(0, 0, 0, 0);
     const dayEnd = new Date(now);
     dayEnd.setHours(23, 59, 59, 999);
-
-    const todayAppts = await Appointment.findAll({
-      where: {
-        marketplaceId,
-        dateTime: { [Op.between]: [dayStart, dayEnd] },
-        status: { [Op.in]: ["pending", COMPLETED] },
-      },
-    });
-
-    const stations = membersForPerf.map((m) => {
-      const occupied = todayAppts.some((a) =>
-        m.isOwner
-          ? a.assignedTeamMemberId == null
-          : a.assignedTeamMemberId === m.id
-      );
-      return {
-        teamMemberId: m.id,
-        name: m.name,
-        occupied,
-      };
-    });
-    const occupiedStations = stations.filter((s) => s.occupied).length;
 
     const busiestDaysMap = new Map<string, number>();
     const busiestHoursMap = new Map<number, number>();
@@ -928,12 +1144,6 @@ export class ProviderAnalyticsService {
       .map(([hour, bookings]) => ({ hour, bookings }))
       .sort((a, b) => b.bookings - a.bookings)
       .slice(0, 8);
-
-    const retention = await this.getRetentionMetrics(marketplaceId, {
-      dateRange: filters.dateRange,
-      serviceId: filters.serviceId,
-      bookingStatus: filters.bookingStatus,
-    });
 
     const byTeamMemberClients = membersForPerf.map((m) => {
       const ids = new Set(
@@ -952,15 +1162,186 @@ export class ProviderAnalyticsService {
       };
     });
 
-    const revenueByServiceBase = await this.getRevenueByService(marketplaceId, {
-      dateRange: filters.dateRange,
-      teamMemberId: filters.teamMemberId,
-      serviceId: filters.serviceId,
-      bookingStatus: filters.bookingStatus === "completed" ? "completed" : filters.bookingStatus,
+    const historySource = [...scopedRows]
+      .sort(
+        (a, b) =>
+          new Date(b.dateTime as any).getTime() -
+          new Date(a.dateTime as any).getTime()
+      )
+      .slice(0, 40);
+
+    const serviceIdsForNames = Array.from(
+      new Set(
+        [
+          ...scopedRows.map((a) => a.serviceId),
+          ...historySource.map((a) => a.serviceId),
+        ].filter((id): id is string => Boolean(id))
+      )
+    );
+    const historyClientIds = Array.from(
+      new Set(
+        historySource
+          .map((a) => a.userId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const upNextWhere: any = {
+      marketplaceId,
+      status: "pending",
+      dateTime: { [Op.between]: [now, dayEnd] },
+    };
+    if (filters.teamMemberId === "owner") {
+      upNextWhere.assignedTeamMemberId = null;
+    } else if (filters.teamMemberId) {
+      upNextWhere.assignedTeamMemberId = filters.teamMemberId;
+    }
+    if (filters.serviceId) {
+      upNextWhere.serviceId = filters.serviceId;
+    }
+
+    const externalWhere: Record<string, unknown> = {
+      marketplaceId,
+      dateTime: {
+        [Op.between]: [filters.dateRange.startDate, filters.dateRange.endDate],
+      },
+    };
+    if (filters.bookingStatus === "completed") {
+      // Web historically used `completed`; provider UI now also writes `availed`.
+      externalWhere.status = { [Op.in]: ["completed", "availed"] };
+    } else if (filters.bookingStatus === "cancelled") {
+      externalWhere.status = "canceled";
+    } else if (filters.bookingStatuses && filters.bookingStatuses.length > 0) {
+      const mapped = filters.bookingStatuses
+        .flatMap((s) => {
+          if (s === "completed") return ["completed", "availed"];
+          if (s === "cancelled") return ["canceled"];
+          return [];
+        })
+        .filter(Boolean);
+      if (mapped.length > 0) {
+        externalWhere.status = { [Op.in]: mapped };
+      }
+    }
+
+    // Retention already computed inside buildBasicAnalyticsFromRows — no 2nd COUNT.
+    const [
+      todayAppts,
+      goalContext,
+      serviceNameRows,
+      historyUsers,
+      upNextRows,
+      externalRows,
+    ] = await Promise.all([
+      Appointment.findAll({
+        where: {
+          marketplaceId,
+          dateTime: { [Op.between]: [dayStart, dayEnd] },
+          status: { [Op.in]: ["pending", COMPLETED] },
+        },
+        attributes: ["assignedTeamMemberId", "status", "dateTime"],
+      }),
+      this.getRevenueGoalContext(marketplaceId),
+      serviceIdsForNames.length > 0
+        ? Service.findAll({
+            where: { id: { [Op.in]: serviceIdsForNames } },
+            attributes: ["id", "name"],
+            raw: true,
+          })
+        : Promise.resolve([] as any[]),
+      historyClientIds.length > 0
+        ? User.findAll({
+            where: { id: { [Op.in]: historyClientIds } },
+            attributes: ["id", "name"],
+            raw: true,
+          })
+        : Promise.resolve([] as any[]),
+      Appointment.findAll({
+        where: upNextWhere,
+        include: [{ model: User, as: "user", attributes: ["id", "name"] }],
+        order: [["dateTime", "ASC"]],
+        limit: 8,
+      }),
+      ExternalAppointment.findAll({
+        where: externalWhere as any,
+        attributes: [
+          "id",
+          "assignedTeamMemberId",
+          "clientNoPreference",
+          "email",
+          "price",
+          "status",
+          "servicesData",
+        ],
+      }),
+    ]);
+
+    const stations = membersForPerf.map((m) => {
+      const occupied = todayAppts.some((a) =>
+        m.isOwner
+          ? a.assignedTeamMemberId == null
+          : a.assignedTeamMemberId === m.id
+      );
+      return {
+        teamMemberId: m.id,
+        name: m.name,
+        occupied,
+      };
     });
+    const occupiedStations = stations.filter((s) => s.occupied).length;
 
     // Suite total from team rows — no double counting
     const totalFromTeam = teamPerformance.reduce((s, t) => s + t.revenue, 0);
+
+    const serviceNameMap = new Map(
+      (serviceNameRows as any[]).map((s) => [s.id, s.name])
+    );
+    const historyUserMap = new Map(
+      (historyUsers as any[]).map((u) => [u.id, u.name])
+    );
+    const bookingHistory = historySource.map((a: any) => ({
+      appointmentId: a.id,
+      clientId: a.userId,
+      clientName: historyUserMap.get(a.userId) || null,
+      serviceName: serviceNameMap.get(a.serviceId) || null,
+      dateTime: a.dateTime?.toISOString?.() || String(a.dateTime),
+      status: a.status,
+      price: Number(a.price),
+      teamMemberId: a.assignedTeamMemberId,
+    }));
+
+    // Match old getRevenueByService: completed when no/completed filter;
+    // otherwise honour cancelled/no_show rows already in scopedRows.
+    const revenueCompletedOnly =
+      !filters.bookingStatus || filters.bookingStatus === "completed";
+    const revenueAgg = new Map<
+      string,
+      { revenue: number; bookings: number; sumPrice: number }
+    >();
+    for (const a of scopedRows) {
+      if (revenueCompletedOnly && a.status !== COMPLETED) continue;
+      const sid = a.serviceId ? String(a.serviceId) : "";
+      if (!sid) continue;
+      const prev = revenueAgg.get(sid) || {
+        revenue: 0,
+        bookings: 0,
+        sumPrice: 0,
+      };
+      const price = Number(a.price || 0);
+      prev.revenue += price;
+      prev.sumPrice += price;
+      prev.bookings += 1;
+      revenueAgg.set(sid, prev);
+    }
+    const revenueByServiceBase = Array.from(revenueAgg.entries()).map(
+      ([serviceId, v]) => ({
+        serviceId,
+        serviceName: serviceNameMap.get(serviceId) || "Unknown Service",
+        revenue: v.revenue,
+        bookings: v.bookings,
+        avgPrice: v.bookings > 0 ? v.sumPrice / v.bookings : 0,
+      })
+    );
 
     // Per-service × team-member revenue for Payments stacked bars (completed only).
     const completedForPayments = suiteWide.filter((a) => a.status === COMPLETED);
@@ -1019,40 +1400,22 @@ export class ProviderAnalyticsService {
       nameByMember.set(m.isOwner ? "owner" : String(m.id), m.name);
     });
 
-    const upNextWhere: any = {
-      marketplaceId,
-      status: "pending",
-      dateTime: { [Op.between]: [now, dayEnd] },
-    };
-    if (filters.teamMemberId === "owner") {
-      upNextWhere.assignedTeamMemberId = null;
-    } else if (filters.teamMemberId) {
-      upNextWhere.assignedTeamMemberId = filters.teamMemberId;
-    }
-    if (filters.serviceId) {
-      upNextWhere.serviceId = filters.serviceId;
-    }
-
-    const upNextRows = await Appointment.findAll({
-      where: upNextWhere,
-      include: [{ model: User, as: "user", attributes: ["id", "name"] }],
-      order: [["dateTime", "ASC"]],
-      limit: 8,
-    });
     const upNextServiceIds = Array.from(
       new Set(upNextRows.map((a) => a.serviceId).filter(Boolean))
     );
-    const upNextServices =
-      upNextServiceIds.length > 0
-        ? ((await Service.findAll({
-            where: { id: { [Op.in]: upNextServiceIds } },
-            attributes: ["id", "name"],
-            raw: true,
-          })) as any[])
-        : [];
-    const upNextServiceMap = new Map(
-      upNextServices.map((s) => [s.id, s.name])
+    const missingUpNextServiceIds = upNextServiceIds.filter(
+      (id) => !serviceNameMap.has(id as string)
     );
+    if (missingUpNextServiceIds.length > 0) {
+      const extraServices = (await Service.findAll({
+        where: { id: { [Op.in]: missingUpNextServiceIds } },
+        attributes: ["id", "name"],
+        raw: true,
+      })) as any[];
+      for (const s of extraServices) {
+        serviceNameMap.set(s.id, s.name);
+      }
+    }
     const upNextToday = upNextRows.map((a: any) => {
       const memberKey = a.assignedTeamMemberId
         ? String(a.assignedTeamMemberId)
@@ -1060,7 +1423,7 @@ export class ProviderAnalyticsService {
       return {
         appointmentId: a.id,
         dateTime: a.dateTime?.toISOString?.() || String(a.dateTime),
-        serviceName: upNextServiceMap.get(a.serviceId) || null,
+        serviceName: serviceNameMap.get(a.serviceId) || null,
         clientName: a.user?.name || null,
         teamMemberId: a.assignedTeamMemberId || null,
         teamMemberName: nameByMember.get(memberKey) || "Team",
@@ -1086,43 +1449,6 @@ export class ProviderAnalyticsService {
       price: Number(a.price || 0),
       completed: a.status === COMPLETED,
     }));
-
-    const externalWhere: Record<string, unknown> = {
-      marketplaceId,
-      dateTime: {
-        [Op.between]: [filters.dateRange.startDate, filters.dateRange.endDate],
-      },
-    };
-    if (filters.bookingStatus === "completed") {
-      // Web historically used `completed`; provider UI now also writes `availed`.
-      externalWhere.status = { [Op.in]: ["completed", "availed"] };
-    } else if (filters.bookingStatus === "cancelled") {
-      externalWhere.status = "canceled";
-    } else if (filters.bookingStatuses && filters.bookingStatuses.length > 0) {
-      const mapped = filters.bookingStatuses
-        .flatMap((s) => {
-          if (s === "completed") return ["completed", "availed"];
-          if (s === "cancelled") return ["canceled"];
-          return [];
-        })
-        .filter(Boolean);
-      if (mapped.length > 0) {
-        externalWhere.status = { [Op.in]: mapped };
-      }
-    }
-
-    const externalRows = await ExternalAppointment.findAll({
-      where: externalWhere as any,
-      attributes: [
-        "id",
-        "assignedTeamMemberId",
-        "clientNoPreference",
-        "email",
-        "price",
-        "status",
-        "servicesData",
-      ],
-    });
 
     for (const row of externalRows as any[]) {
       if (filters.serviceId) {
@@ -1214,8 +1540,6 @@ export class ProviderAnalyticsService {
       members: preferredMembers,
     };
 
-    const goalContext = await this.getRevenueGoalContext(marketplaceId);
-
     return {
       businessOverview: {
         upcomingAppointments,
@@ -1243,17 +1567,13 @@ export class ProviderAnalyticsService {
         busiestHours,
       },
       clients: {
-        total: retention.totalClients,
-        newClients: retention.newClients,
-        returningClients: retention.returningClients,
-        retentionRate: retention.retentionRate,
-        loyaltyRate: retention.retentionRate,
+        total: clientRetention.totalClients,
+        newClients: clientRetention.newClients,
+        returningClients: clientRetention.returningClients,
+        retentionRate: clientRetention.retentionRate,
+        loyaltyRate: clientRetention.retentionRate,
         byTeamMember: byTeamMemberClients,
-        bookingHistory: await this.getClientBookingHistory(
-          marketplaceId,
-          filters,
-          40
-        ),
+        bookingHistory,
       },
       payments: {
         totalSuiteEarnings: personFilter
@@ -1872,34 +2192,77 @@ export class ProviderAnalyticsService {
     return parseFloat(row?.revenue || "0");
   }
 
+  /**
+   * Average approved review rating for one team member (or owner when null).
+   * Uses a JOIN — never loads all appointment IDs into memory.
+   */
   private static async getMemberRating(
     marketplaceId: string,
     teamMemberId: string | null
   ): Promise<number | null> {
-    const appts = await Appointment.findAll({
-        where: {
-          marketplaceId,
-        ...(teamMemberId
-          ? { assignedTeamMemberId: teamMemberId }
-          : { assignedTeamMemberId: null }),
-      },
-      attributes: ["id"],
-      raw: true,
-    });
-    const ids = appts.map((a: any) => a.id);
-    if (ids.length === 0) return null;
+    const apptWhere: Record<string, unknown> = { marketplaceId };
+    if (teamMemberId) {
+      apptWhere.assignedTeamMemberId = teamMemberId;
+    } else {
+      apptWhere.assignedTeamMemberId = null;
+    }
 
     const result = (await Review.findOne({
-      where: {
-        appointmentId: { [Op.in]: ids },
-        status: "approved",
-      },
-      attributes: [[Sequelize.fn("AVG", Sequelize.col("rating")), "avg"]],
+      attributes: [[Sequelize.fn("AVG", Sequelize.col("Review.rating")), "avg"]],
+      where: { status: "approved" },
+      include: [
+        {
+          model: Appointment,
+          as: "appointment",
+          attributes: [],
+          required: true,
+          where: apptWhere,
+        },
+      ],
       raw: true,
     })) as any;
 
     const avg = parseFloat(result?.avg || "");
     return Number.isFinite(avg) ? Math.round(avg * 10) / 10 : null;
+  }
+
+  /**
+   * Batch ratings for every member in a marketplace (owner key = "owner").
+   * Replaces N× getMemberRating calls on the suite dashboard critical path.
+   */
+  private static async getMemberRatingsByMarketplace(
+    marketplaceId: string
+  ): Promise<Map<string, number>> {
+    const rows = (await Review.findAll({
+      attributes: [
+        [Sequelize.col("appointment.assignedTeamMemberId"), "teamMemberId"],
+        [Sequelize.fn("AVG", Sequelize.col("Review.rating")), "avg"],
+      ],
+      where: { status: "approved" },
+      include: [
+        {
+          model: Appointment,
+          as: "appointment",
+          attributes: [],
+          required: true,
+          where: { marketplaceId },
+        },
+      ],
+      group: ["appointment.assignedTeamMemberId"],
+      raw: true,
+    })) as any[];
+
+    const map = new Map<string, number>();
+    for (const row of rows) {
+      const avg = parseFloat(row?.avg || "");
+      if (!Number.isFinite(avg)) continue;
+      const key =
+        row.teamMemberId == null || row.teamMemberId === ""
+          ? "owner"
+          : String(row.teamMemberId);
+      map.set(key, Math.round(avg * 10) / 10);
+    }
+    return map;
   }
 
   private static async getRevenueOverTime(
@@ -1928,6 +2291,95 @@ export class ProviderAnalyticsService {
       date: apt.date,
       revenue: parseFloat(apt.revenue || "0"),
       bookings: parseInt(apt.bookings || "0", 10),
+    }));
+  }
+
+  private static async buildRevenueByServiceFromRows(
+    appointments: Array<{
+      serviceId?: string | null;
+      status?: string | null;
+      price?: number | string | null;
+    }>,
+    options?: { completedOnly?: boolean }
+  ) {
+    const completedOnly = options?.completedOnly !== false;
+    const agg = new Map<
+      string,
+      { revenue: number; bookings: number; sumPrice: number }
+    >();
+    for (const a of appointments) {
+      if (completedOnly && a.status !== COMPLETED) continue;
+      const sid = a.serviceId ? String(a.serviceId) : "";
+      if (!sid) continue;
+      const prev = agg.get(sid) || { revenue: 0, bookings: 0, sumPrice: 0 };
+      const price = Number(a.price || 0);
+      prev.revenue += price;
+      prev.sumPrice += price;
+      prev.bookings += 1;
+      agg.set(sid, prev);
+    }
+
+    const serviceIds = Array.from(agg.keys());
+    const services =
+      serviceIds.length > 0
+        ? ((await Service.findAll({
+            where: { id: { [Op.in]: serviceIds } },
+            attributes: ["id", "name"],
+            raw: true,
+          })) as any[])
+        : [];
+    const serviceMap = new Map(services.map((s) => [s.id, s.name]));
+
+    return Array.from(agg.entries()).map(([serviceId, v]) => ({
+      serviceId,
+      serviceName: serviceMap.get(serviceId) || "Unknown Service",
+      revenue: v.revenue,
+      bookings: v.bookings,
+      avgPrice: v.bookings > 0 ? v.sumPrice / v.bookings : 0,
+    }));
+  }
+
+  private static async buildRevenueByClientFromRows(
+    appointments: Array<{
+      userId?: string | null;
+      status?: string | null;
+      price?: number | string | null;
+    }>
+  ) {
+    const agg = new Map<string, { revenue: number; bookings: number }>();
+    for (const a of appointments) {
+      if (a.status !== COMPLETED || !a.userId) continue;
+      const prev = agg.get(a.userId) || { revenue: 0, bookings: 0 };
+      prev.revenue += Number(a.price || 0);
+      prev.bookings += 1;
+      agg.set(a.userId, prev);
+    }
+
+    const top = Array.from(agg.entries())
+      .map(([clientId, v]) => ({
+        clientId,
+        revenue: v.revenue,
+        bookings: v.bookings,
+      }))
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
+
+    const userIds = top.map((r) => r.clientId);
+    const users =
+      userIds.length > 0
+        ? ((await User.findAll({
+            where: { id: { [Op.in]: userIds } },
+            attributes: ["id", "name"],
+            raw: true,
+          })) as any[])
+        : [];
+    const userMap = new Map(users.map((u) => [u.id, u.name]));
+
+    return top.map((r) => ({
+      clientId: r.clientId,
+      clientName: userMap.get(r.clientId) || "Unknown Client",
+      revenue: r.revenue,
+      bookings: r.bookings,
     }));
   }
 
@@ -2026,42 +2478,125 @@ export class ProviderAnalyticsService {
       ...filters,
       bookingStatus: "completed",
     });
-    const top = rows.sort((a, b) => b.bookings - a.bookings).slice(0, limit);
-    const detailed = [];
-    for (const row of top) {
-      const periodClients = (await Appointment.findAll({
-        where: {
-          marketplaceId,
-          serviceId: row.serviceId,
-          status: COMPLETED,
-          dateTime: {
-            [Op.between]: [filters.dateRange.startDate, filters.dateRange.endDate],
-          },
-        },
-        attributes: ["userId"],
-        raw: true,
-      })) as any[];
-      const clientIds = Array.from(
-        new Set(periodClients.map((item) => item.userId).filter(Boolean))
-      );
-      let returningRate = 0;
-      if (clientIds.length > 0) {
-        const counts = (await Appointment.findAll({
-          where: {
-            marketplaceId,
-            userId: { [Op.in]: clientIds },
-            status: COMPLETED,
-          },
-          attributes: ["userId", [Sequelize.fn("COUNT", Sequelize.col("id")), "cnt"]],
-          group: ["userId"],
-          raw: true,
-        })) as any[];
-        const returning = counts.filter((item) => parseInt(item.cnt || "0", 10) > 1).length;
-        returningRate = (returning / clientIds.length) * 100;
+    return this.getTopServicesFromRevenueRows(
+      marketplaceId,
+      filters,
+      rows,
+      limit
+    );
+  }
+
+  /**
+   * Enrich top services with returningRate using 1 lifetime query (not 2N).
+   * Period client sets come from already-loaded appointment rows.
+   */
+  private static async getTopServicesFromAppointmentRows(
+    marketplaceId: string,
+    appointments: Array<{
+      serviceId?: string | null;
+      userId?: string | null;
+      status?: string | null;
+    }>,
+    rows: Array<{
+      serviceId: string;
+      serviceName: string;
+      revenue: number;
+      bookings: number;
+      avgPrice?: number;
+    }>,
+    limit: number
+  ) {
+    const top = [...rows].sort((a, b) => b.bookings - a.bookings).slice(0, limit);
+    if (top.length === 0) return [];
+
+    const topServiceIds = new Set(top.map((r) => r.serviceId).filter(Boolean));
+    const clientsByService = new Map<string, Set<string>>();
+    const allClientIds = new Set<string>();
+    for (const row of appointments) {
+      if (row.status !== COMPLETED || !row.serviceId || !row.userId) continue;
+      if (!topServiceIds.has(row.serviceId)) continue;
+      if (!clientsByService.has(row.serviceId)) {
+        clientsByService.set(row.serviceId, new Set());
       }
-      detailed.push({ ...row, returningRate });
+      clientsByService.get(row.serviceId)!.add(row.userId);
+      allClientIds.add(row.userId);
     }
-    return detailed;
+
+    const lifetimeCounts =
+      allClientIds.size > 0
+        ? ((await Appointment.findAll({
+            where: {
+              marketplaceId,
+              userId: { [Op.in]: Array.from(allClientIds) },
+              status: COMPLETED,
+            },
+            attributes: [
+              "userId",
+              [Sequelize.fn("COUNT", Sequelize.col("id")), "cnt"],
+            ],
+            group: ["userId"],
+            raw: true,
+          })) as any[])
+        : [];
+    const lifetimeMap = new Map(
+      lifetimeCounts.map((r) => [r.userId, parseInt(r.cnt || "0", 10)])
+    );
+
+    return top.map((row) => {
+      const clients = clientsByService.get(row.serviceId) || new Set();
+      let returning = 0;
+      for (const clientId of clients) {
+        if ((lifetimeMap.get(clientId) || 0) > 1) returning += 1;
+      }
+      const returningRate =
+        clients.size > 0 ? (returning / clients.size) * 100 : 0;
+      return { ...row, returningRate };
+    });
+  }
+
+  /**
+   * Enrich top services with returningRate using 2 queries total (not 2N).
+   */
+  private static async getTopServicesFromRevenueRows(
+    marketplaceId: string,
+    filters: AnalyticsFilters,
+    rows: Array<{
+      serviceId: string;
+      serviceName: string;
+      revenue: number;
+      bookings: number;
+      avgPrice?: number;
+    }>,
+    limit: number
+  ) {
+    if (rows.length === 0) return [];
+
+    const serviceIds = rows.map((r) => r.serviceId).filter(Boolean);
+    const periodRows =
+      serviceIds.length > 0
+        ? ((await Appointment.findAll({
+            where: {
+              marketplaceId,
+              serviceId: { [Op.in]: serviceIds },
+              status: COMPLETED,
+              dateTime: {
+                [Op.between]: [
+                  filters.dateRange.startDate,
+                  filters.dateRange.endDate,
+                ],
+              },
+            },
+            attributes: ["serviceId", "userId", "status"],
+            raw: true,
+          })) as any[])
+        : [];
+
+    return this.getTopServicesFromAppointmentRows(
+      marketplaceId,
+      periodRows,
+      rows,
+      limit
+    );
   }
 
   static async getMonthlyTrend(
@@ -2070,45 +2605,73 @@ export class ProviderAnalyticsService {
     months = 6
   ): Promise<Array<{ month: string; revenue: number; bookings: number }>> {
     const today = new Date();
-    const monthTasks = Array.from({ length: months }, (_, offset) => {
-      const index = months - 1 - offset;
+    const rangeStart = new Date(
+      today.getFullYear(),
+      today.getMonth() - (months - 1),
+      1,
+      0,
+      0,
+      0,
+      0
+    );
+    const rangeEnd = new Date(
+      today.getFullYear(),
+      today.getMonth() + 1,
+      0,
+      23,
+      59,
+      59,
+      999
+    );
+
+    const where: Record<string, unknown> = {
+      marketplaceId,
+      status: COMPLETED,
+      dateTime: { [Op.between]: [rangeStart, rangeEnd] },
+    };
+    if (assignedTeamMemberId === "owner") {
+      where.assignedTeamMemberId = null;
+    } else if (assignedTeamMemberId) {
+      where.assignedTeamMemberId = assignedTeamMemberId;
+    }
+
+    // One range scan instead of 12 SUM/COUNT round-trips.
+    const rows = (await Appointment.findAll({
+      where: where as any,
+      attributes: ["dateTime", "price"],
+      raw: true,
+    })) as Array<{ dateTime: Date | string; price: number | string }>;
+
+    const buckets = new Map<string, { revenue: number; bookings: number }>();
+    for (let offset = months - 1; offset >= 0; offset -= 1) {
       const start = new Date(
         today.getFullYear(),
-        today.getMonth() - index,
+        today.getMonth() - offset,
         1,
         0,
         0,
         0,
         0
       );
-      const end = new Date(
-        today.getFullYear(),
-        today.getMonth() - index + 1,
-        0,
-        23,
-        59,
-        59,
-        999
-      );
-      const range = {
-        startDate: start,
-        endDate: end,
-        preset: "month" as const,
-      };
-      return Promise.all([
-        this.sumCompletedRevenue(marketplaceId, range, assignedTeamMemberId),
-        this.countCompletedAppointments(
-          marketplaceId,
-          range,
-          assignedTeamMemberId
-        ),
-      ]).then(([revenue, bookings]) => ({
-        month: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`,
-        revenue,
-        bookings,
-      }));
-    });
-    return Promise.all(monthTasks);
+      const key = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
+      buckets.set(key, { revenue: 0, bookings: 0 });
+    }
+
+    for (const row of rows) {
+      const when = new Date(row.dateTime);
+      if (Number.isNaN(when.getTime())) continue;
+      const key = `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, "0")}-01`;
+      const bucket = buckets.get(key);
+      if (!bucket) continue;
+      bucket.revenue += Number(row.price || 0);
+      bucket.bookings += 1;
+    }
+
+    return Array.from(buckets.entries()).map(([month, v]) => ({
+      month,
+      revenue: v.revenue,
+      bookings: v.bookings,
+    }));
   }
 
   static async getServiceInsight(
@@ -2219,7 +2782,16 @@ export class ProviderAnalyticsService {
       raw: true,
     })) as any[];
 
-    const clientIds = inPeriod.map((c) => c.userId);
+    return this.getRetentionMetricsFromClientIds(
+      marketplaceId,
+      inPeriod.map((c) => c.userId).filter(Boolean)
+    );
+  }
+
+  private static async getRetentionMetricsFromClientIds(
+    marketplaceId: string,
+    clientIds: string[]
+  ) {
     const totalClients = clientIds.length;
     if (totalClients === 0) {
       return {
@@ -2263,11 +2835,37 @@ export class ProviderAnalyticsService {
     marketplaceId: string,
     filters: AnalyticsFilters
   ) {
+    const currentBasic = await this.getBasicAnalytics(
+      marketplaceId,
+      filters.dateRange,
+      {
+        assignedTeamMemberId: filters.teamMemberId,
+        serviceId: filters.serviceId || undefined,
+        bookingStatus: filters.bookingStatus,
+        bookingStatuses: filters.bookingStatuses,
+      }
+    );
+    return this.getTrendsFromCurrent(marketplaceId, filters, currentBasic);
+  }
+
+  /** Reuse current-period basic stats — only the previous period needs a scan. */
+  private static async getTrendsFromCurrent(
+    marketplaceId: string,
+    filters: AnalyticsFilters,
+    currentBasic: BasicAnalytics
+  ) {
     const prev = previousPeriodRange(filters.dateRange);
-    const [currentStats, previousStats] = await Promise.all([
-      this.getPeriodStats(marketplaceId, filters),
-      this.getPeriodStats(marketplaceId, { ...filters, dateRange: prev }),
-    ]);
+    const previousStats = await this.getPeriodStats(marketplaceId, {
+      ...filters,
+      dateRange: prev,
+    });
+    const currentStats = {
+      revenue: currentBasic.overview.totalRevenue,
+      bookings: currentBasic.overview.totalBookings,
+      newClients: currentBasic.overview.newClients,
+      repeatClients: currentBasic.overview.repeatClients,
+      noShows: currentBasic.bookingsByStatus.noShow,
+    };
 
     const pct = (cur: number, prevV: number) =>
       prevV > 0 ? ((cur - prevV) / prevV) * 100 : 0;
@@ -2299,11 +2897,16 @@ export class ProviderAnalyticsService {
     marketplaceId: string,
     filters: AnalyticsFilters
   ) {
-    const basic = await this.getBasicAnalytics(marketplaceId, filters.dateRange, {
-      assignedTeamMemberId: filters.teamMemberId || undefined,
-      serviceId: filters.serviceId || undefined,
-      bookingStatus: filters.bookingStatus,
-    });
+    // Lightweight — do not call full getBasicAnalytics (that was doubling work for trends).
+    const appointments = (await Appointment.findAll({
+      where: buildAppointmentWhere(marketplaceId, filters) as any,
+      attributes: ["userId", "status", "price"],
+      raw: true,
+    })) as any[];
+    const basic = await this.buildBasicAnalyticsFromRows(
+      marketplaceId,
+      appointments
+    );
     return {
       revenue: basic.overview.totalRevenue,
       bookings: basic.overview.totalBookings,
@@ -2317,16 +2920,63 @@ export class ProviderAnalyticsService {
     marketplaceId: string,
     filters: AnalyticsFilters
   ) {
-    const appointmentsByDate = (await Appointment.findAll({
+    const appointments = (await Appointment.findAll({
       where: buildAppointmentWhere(marketplaceId, filters) as any,
-      attributes: [
-        [Sequelize.fn("DATE", Sequelize.col("dateTime")), "date"],
-        "userId",
-      ],
-      group: [Sequelize.fn("DATE", Sequelize.col("dateTime")), "userId"],
-      order: [[Sequelize.fn("DATE", Sequelize.col("dateTime")), "ASC"]],
+      attributes: ["userId", "dateTime"],
       raw: true,
     })) as any[];
+    return this.getClientGrowthFromRows(marketplaceId, appointments);
+  }
+
+  /** Build daily new/repeat growth from already-loaded rows + one MIN query. */
+  private static async getClientGrowthFromRows(
+    marketplaceId: string,
+    appointments: Array<{
+      userId?: string | null;
+      dateTime?: Date | string | null;
+    }>
+  ) {
+    const appointmentsByDate: Array<{ date: string; userId: string }> = [];
+    const seenDayUser = new Set<string>();
+    for (const apt of appointments) {
+      if (!apt.userId || !apt.dateTime) continue;
+      const when = new Date(apt.dateTime as any);
+      if (Number.isNaN(when.getTime())) continue;
+      const date = formatYmd(when);
+      const key = `${date}:${apt.userId}`;
+      if (seenDayUser.has(key)) continue;
+      seenDayUser.add(key);
+      appointmentsByDate.push({ date, userId: apt.userId });
+    }
+    appointmentsByDate.sort((a, b) => a.date.localeCompare(b.date));
+
+    const userIds = Array.from(
+      new Set(appointmentsByDate.map((a) => a.userId).filter(Boolean))
+    );
+
+    // One query replaces the previous per-row Appointment.count N+1 loop.
+    const firstCompletedRows =
+      userIds.length > 0
+        ? ((await Appointment.findAll({
+            where: {
+              marketplaceId,
+              userId: { [Op.in]: userIds },
+              status: COMPLETED,
+            },
+            attributes: [
+              "userId",
+              [Sequelize.fn("MIN", Sequelize.col("dateTime")), "firstAt"],
+            ],
+            group: ["userId"],
+            raw: true,
+          })) as any[])
+        : [];
+
+    const firstCompletedAt = new Map<string, Date>();
+    for (const row of firstCompletedRows) {
+      if (!row.userId || !row.firstAt) continue;
+      firstCompletedAt.set(row.userId, new Date(row.firstAt));
+    }
 
     const dateMap = new Map<
       string,
@@ -2341,16 +2991,15 @@ export class ProviderAnalyticsService {
           repeatClients: new Set(),
         });
       }
-      const completedBefore = await Appointment.count({
-        where: {
-          marketplaceId,
-          userId: apt.userId,
-          status: COMPLETED,
-          dateTime: { [Op.lt]: new Date(date) },
-        },
-      });
+      const dayStart = new Date(date);
+      const firstAt = firstCompletedAt.get(apt.userId);
+      // Same rule as before: no completed appointment strictly before this date.
+      const completedBefore =
+        firstAt != null && !Number.isNaN(firstAt.getTime())
+          ? firstAt.getTime() < dayStart.getTime()
+          : false;
       const dateData = dateMap.get(date)!;
-      if (completedBefore === 0) {
+      if (!completedBefore) {
         dateData.newClients.add(apt.userId);
       } else {
         dateData.repeatClients.add(apt.userId);

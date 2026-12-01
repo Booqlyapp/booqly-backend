@@ -592,7 +592,12 @@ export const getPayoutHistory = async (
     }
 
     const uid = accessUserId(req);
-    const payouts = await ProviderAnalyticsService.getStripePayoutHistory(uid);
+    // Dedicated payouts screen can wait longer than the analytics dashboard.
+    const payouts = await ProviderAnalyticsService.getStripePayoutHistory(
+      uid,
+      20,
+      8000
+    );
 
     res.status(200).json({
       status: true,
