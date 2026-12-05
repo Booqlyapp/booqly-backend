@@ -77,8 +77,6 @@ export class AdminCalendarInsightsService {
       this.getUpcomingBookings(options.upcomingLimit || 10),
     ]);
 
-    const pct = AdminPaymentService.calcPercentChange;
-
     return {
       range: {
         startDate: startDate.toISOString(),
@@ -90,23 +88,38 @@ export class AdminCalendarInsightsService {
       summary: {
         totalBookings: {
           count: currentSummary.total,
-          changePercent: pct(currentSummary.total, previousSummary.total),
+          changePercent: AdminPaymentService.calcPercentChange(
+            currentSummary.total,
+            previousSummary.total
+          ),
         } as MetricCount,
         completed: {
           count: currentSummary.completed,
-          changePercent: pct(currentSummary.completed, previousSummary.completed),
+          changePercent: AdminPaymentService.calcPercentChange(
+            currentSummary.completed,
+            previousSummary.completed
+          ),
         } as MetricCount,
         upcoming: {
           count: currentSummary.upcoming,
-          changePercent: pct(currentSummary.upcoming, previousSummary.upcoming),
+          changePercent: AdminPaymentService.calcPercentChange(
+            currentSummary.upcoming,
+            previousSummary.upcoming
+          ),
         } as MetricCount,
         cancelled: {
           count: currentSummary.cancelled,
-          changePercent: pct(currentSummary.cancelled, previousSummary.cancelled),
+          changePercent: AdminPaymentService.calcPercentChange(
+            currentSummary.cancelled,
+            previousSummary.cancelled
+          ),
         } as MetricCount,
         totalRevenue: {
           amount: currentSummary.revenue,
-          changePercent: pct(currentSummary.revenue, previousSummary.revenue),
+          changePercent: AdminPaymentService.calcPercentChange(
+            currentSummary.revenue,
+            previousSummary.revenue
+          ),
         } as MetricAmount,
       },
       bookingsOverview: {
@@ -118,7 +131,10 @@ export class AdminCalendarInsightsService {
       revenueOverview: {
         period,
         total: currentSummary.revenue,
-        changePercent: pct(currentSummary.revenue, previousSummary.revenue),
+        changePercent: AdminPaymentService.calcPercentChange(
+          currentSummary.revenue,
+          previousSummary.revenue
+        ),
         series: revenueSeries,
       },
       upcomingBookings,

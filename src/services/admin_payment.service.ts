@@ -57,7 +57,8 @@ export class AdminPaymentService {
     if (previous === 0) {
       return current > 0 ? 100 : 0;
     }
-    return this.roundMoney(((current - previous) / previous) * 100);
+    // Use class name, not `this` — callers sometimes extract this as a bare function.
+    return AdminPaymentService.roundMoney(((current - previous) / previous) * 100);
   }
 
   private static paidAmountSql(alias = 'a'): string {

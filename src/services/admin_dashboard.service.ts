@@ -97,8 +97,6 @@ export class AdminDashboardService {
    */
   static async getOverview(periodKey: OverviewPeriodKey = "this_month") {
     const range = this.resolvePeriod(periodKey);
-    const round = AdminPaymentService.roundMoney;
-    const pct = AdminPaymentService.calcPercentChange;
 
     // Isolate fragile queries so one missing table/column cannot 500 the whole Overview.
     const settled = await Promise.allSettled([
@@ -188,14 +186,18 @@ export class AdminDashboardService {
     });
 
     const revenueByBucket = this.partitionSubscriptionRevenue(subRevenueRows);
-    const subscriptionRevenueGross = round(revenueByBucket.all);
-    const subscriptionRevenueNet = round(
+    const subscriptionRevenueGross = AdminPaymentService.roundMoney(
+      revenueByBucket.all
+    );
+    const subscriptionRevenueNet = AdminPaymentService.roundMoney(
       subscriptionRevenueGross * (1 - STORE_FEE_RATE)
     );
 
     const avgBookingsPerClient =
       userAgg.clientUsers > 0
-        ? round(sectionBookings.client / userAgg.clientUsers)
+        ? AdminPaymentService.roundMoney(
+            sectionBookings.client / userAgg.clientUsers
+          )
         : 0;
 
     return {
@@ -210,7 +212,10 @@ export class AdminDashboardService {
         totalUsers: userAgg.totalUsers,
         usersCreatedInPeriod: userAgg.usersCreatedInPeriod,
         bookings: bookingAgg.total,
-        bookingsChangePercent: pct(bookingAgg.total, bookingAgg.previousTotal),
+        bookingsChangePercent: AdminPaymentService.calcPercentChange(
+          bookingAgg.total,
+          bookingAgg.previousTotal
+        ),
         paidSubscribers: subCounts.paid,
         freeTrialSubscribers: subCounts.trialing,
         subscriptionRevenueGross,
@@ -236,7 +241,7 @@ export class AdminDashboardService {
           bookingsLabel: "Bookings made",
           bookings: sectionBookings.client,
           paid: subCounts.clientPaid,
-          revenue: round(revenueByBucket.client),
+          revenue: AdminPaymentService.roundMoney(revenueByBucket.client),
           extraLabel: "Avg. bookings / client",
           extra: avgBookingsPerClient.toFixed(1),
         },
@@ -248,7 +253,7 @@ export class AdminDashboardService {
           bookingsLabel: "Bookings received",
           bookings: sectionBookings.solo,
           paid: subCounts.soloPaid,
-          revenue: round(revenueByBucket.solo),
+          revenue: AdminPaymentService.roundMoney(revenueByBucket.solo),
           extraLabel: "Avg. rating",
           extra:
             avgSoloRating != null ? `${avgSoloRating.toFixed(1)} ★` : "—",
@@ -261,7 +266,7 @@ export class AdminDashboardService {
           bookingsLabel: "Bookings received",
           bookings: sectionBookings.suite,
           paid: subCounts.suitePaid,
-          revenue: round(revenueByBucket.suite),
+          revenue: AdminPaymentService.roundMoney(revenueByBucket.suite),
           extraLabel: "Team members",
           extra: String(userAgg.teamMembers),
         },
