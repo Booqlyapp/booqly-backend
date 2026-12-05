@@ -18,6 +18,17 @@ export type OverviewPeriodKey =
 const PAID_PLAN_TYPES = Object.keys(IAP_PLAN_PRICES);
 const STORE_FEE_RATE = 0.15;
 
+/**
+ * Real paid money only: App Store / Play purchase verified as production.
+ * Sandbox, skip-verify, and rows without store proof are excluded from
+ * paid-subscriber and subscription-revenue figures.
+ */
+const REAL_PAID_SQL = `
+  COALESCE(s.metadata->>'storeEnvironment', '') = 'production'
+  AND COALESCE(s.metadata->>'storePurchaseId', '') <> ''
+  AND COALESCE(s.metadata->>'introductoryTrial', 'false') NOT IN ('true', 't', '1')
+`;
+
 const CLIENT_PLANS = ["client_premium"];
 const SOLO_PLANS = ["solo_basic", "solo_pro", "solo_premium"];
 const SUITE_PLANS = [
@@ -557,11 +568,16 @@ export class AdminDashboardService {
       planType: string;
       status: string;
       count: string;
+      isRealPaid: boolean;
     }>(
-      `SELECT s."planType" AS "planType", s.status, COUNT(*)::text AS count
+      `SELECT
+         s."planType" AS "planType",
+         s.status,
+         COUNT(*)::text AS count,
+         (${REAL_PAID_SQL}) AS "isRealPaid"
        FROM "Subscriptions" s
        WHERE s.status IN ('active', 'past_due', 'trialing')
-       GROUP BY s."planType", s.status`,
+       GROUP BY s."planType", s.status, (${REAL_PAID_SQL})`,
       { type: QueryTypes.SELECT }
     );
 
@@ -578,6 +594,8 @@ export class AdminDashboardService {
         continue;
       }
       if (!PAID_PLAN_TYPES.includes(row.planType)) continue;
+      // Paid headcount / revenue only for production-verified store purchases.
+      if (!row.isRealPaid) continue;
       paid += count;
       if (CLIENT_PLANS.includes(row.planType)) clientPaid += count;
       if (SOLO_PLANS.includes(row.planType)) soloPaid += count;
@@ -606,6 +624,7 @@ export class AdminDashboardService {
          FROM "Subscriptions" s
          WHERE s."createdAt" BETWEEN :start AND :end
            AND s."planType" IN (:plans)
+           AND (${REAL_PAID_SQL})
          GROUP BY s."planType", 2`,
         {
           replacements: { start, end, plans: PAID_PLAN_TYPES },
@@ -627,6 +646,7 @@ export class AdminDashboardService {
            FROM "Subscriptions" s
            WHERE s."createdAt" BETWEEN :start AND :end
              AND s."planType" IN (:plans)
+             AND (${REAL_PAID_SQL})
            GROUP BY s."planType"`,
           {
             replacements: { start, end, plans: PAID_PLAN_TYPES },
@@ -815,6 +835,7 @@ export class AdminDashboardService {
        FROM "Subscriptions" s
        LEFT JOIN "Users" u ON u.id = s."userId"
        WHERE s."planType" IN (:plans)
+         AND (${REAL_PAID_SQL})
        ORDER BY s."createdAt" DESC
        LIMIT :limit`,
       {

@@ -51,12 +51,16 @@ export class IapService {
 
     let storeExpiresAt: Date | undefined;
     let isStoreTrial = false;
+    /** Only `production` counts as real money in admin Overview. */
+    let storeEnvironment: 'production' | 'sandbox' | 'unverified' = 'unverified';
     if (input.platform === 'ios') {
       const apple = await this.verifyAppleReceipt(input.verificationData, input.productId);
       storeExpiresAt = apple.expiresAt;
       isStoreTrial = apple.isTrial === true;
+      storeEnvironment = apple.environment;
     } else if (input.platform === 'android') {
-      await this.verifyGooglePurchase(input);
+      const google = await this.verifyGooglePurchase(input);
+      storeEnvironment = google.environment;
     } else {
       throw new Error('Unsupported platform');
     }
@@ -150,6 +154,7 @@ export class IapService {
       store: input.platform,
       storeProductId: input.productId,
       storePurchaseId: input.purchaseId,
+      storeEnvironment,
       billingInterval: mapped.billingInterval,
       verifiedAt: now.toISOString(),
       transactionDate: input.transactionDate ?? null,
@@ -219,10 +224,14 @@ export class IapService {
   private static async verifyAppleReceipt(
     receiptData: string,
     productId: string
-  ): Promise<{ expiresAt?: Date; isTrial?: boolean }> {
+  ): Promise<{
+    expiresAt?: Date;
+    isTrial?: boolean;
+    environment: 'production' | 'sandbox' | 'unverified';
+  }> {
     if (process.env.APPLE_IAP_SKIP_VERIFY === 'true') {
       console.warn('⚠️  Skipping Apple receipt verification (APPLE_IAP_SKIP_VERIFY=true)');
-      return {};
+      return { environment: 'unverified' };
     }
 
     const sharedSecret = process.env.APPLE_SHARED_SECRET;
@@ -231,7 +240,7 @@ export class IapService {
         console.warn(
           '⚠️  APPLE_SHARED_SECRET not set — accepting iOS purchase in non-production'
         );
-        return {};
+        return { environment: 'unverified' };
       }
       throw new Error('Apple IAP is not configured (missing APPLE_SHARED_SECRET)');
     }
@@ -242,6 +251,7 @@ export class IapService {
       'exclude-old-transactions': true,
     };
 
+    let usedSandboxEndpoint = false;
     let json = await this.postAppleVerify(
       'https://buy.itunes.apple.com/verifyReceipt',
       body
@@ -249,6 +259,7 @@ export class IapService {
 
     // Sandbox receipt used in production endpoint
     if (json.status === 21007) {
+      usedSandboxEndpoint = true;
       json = await this.postAppleVerify(
         'https://sandbox.itunes.apple.com/verifyReceipt',
         body
@@ -288,7 +299,14 @@ export class IapService {
     const isTrial =
       match?.is_trial_period === 'true' || match?.is_in_intro_offer_period === 'true';
 
-    return { expiresAt, isTrial };
+    const envRaw = String(json.environment || json.receipt?.receipt_type || '')
+      .toLowerCase();
+    const environment: 'production' | 'sandbox' | 'unverified' =
+      usedSandboxEndpoint || envRaw.includes('sandbox')
+        ? 'sandbox'
+        : 'production';
+
+    return { expiresAt, isTrial, environment };
   }
 
   private static async postAppleVerify(url: string, body: object): Promise<any> {
@@ -309,22 +327,25 @@ export class IapService {
    * For now: require token presence; optionally skip in non-production.
    * Set GOOGLE_IAP_SKIP_VERIFY=true to bypass during local testing.
    */
-  private static async verifyGooglePurchase(input: VerifyIapInput) {
+  private static async verifyGooglePurchase(
+    input: VerifyIapInput
+  ): Promise<{ environment: 'production' | 'sandbox' | 'unverified' }> {
     if (process.env.GOOGLE_IAP_SKIP_VERIFY === 'true') {
       console.warn('⚠️  Skipping Google Play verification (GOOGLE_IAP_SKIP_VERIFY=true)');
-      return;
+      return { environment: 'unverified' };
     }
 
     if (!input.verificationData || input.verificationData.trim().length < 10) {
       throw new Error('Invalid Google Play purchase token');
     }
 
-    // Production hardening: wire Google Play Developer API here with service account.
-    // Until configured, allow in non-production only.
+    // Without Android Publisher API we cannot prove production settlement.
+    // Do not mark as production until remote verify is wired.
     if (process.env.NODE_ENV === 'production' && !process.env.GOOGLE_PLAY_PACKAGE_NAME) {
       console.warn(
-        '⚠️  GOOGLE_PLAY_PACKAGE_NAME not set — accepting Android purchase token without remote verify'
+        '⚠️  GOOGLE_PLAY_PACKAGE_NAME not set — Android purchase accepted as unverified (not counted as paid revenue)'
       );
     }
+    return { environment: 'unverified' };
   }
 }
