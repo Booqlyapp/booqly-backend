@@ -100,18 +100,8 @@ export class AdminDashboardService {
     const round = AdminPaymentService.roundMoney;
     const pct = AdminPaymentService.calcPercentChange;
 
-    const [
-      userAgg,
-      bookingAgg,
-      attentionAgg,
-      subCounts,
-      subRevenueRows,
-      sectionBookings,
-      paymentTotals,
-      avgSoloRating,
-      latestPurchases,
-      supportSnippet,
-    ] = await Promise.all([
+    // Isolate fragile queries so one missing table/column cannot 500 the whole Overview.
+    const settled = await Promise.allSettled([
       this.queryUserAggregates(range.startDate, range.endDate),
       this.queryBookingAggregates(
         range.startDate,
@@ -131,6 +121,71 @@ export class AdminDashboardService {
       this.getLatestPurchases(5),
       this.getSupportSnippet(),
     ]);
+
+    settled.forEach((result, index) => {
+      if (result.status === "rejected") {
+        console.error(
+          `Overview query[${index}] failed:`,
+          result.reason instanceof Error
+            ? result.reason.message
+            : result.reason
+        );
+      }
+    });
+
+    const value = <T>(index: number, fallback: T): T => {
+      const result = settled[index];
+      return result.status === "fulfilled" ? (result.value as T) : fallback;
+    };
+
+    const userAgg = value(0, {
+      totalUsers: 0,
+      usersCreatedInPeriod: 0,
+      clientUsers: 0,
+      soloUsers: 0,
+      suiteUsers: 0,
+      teamMembers: 0,
+    });
+    const bookingAgg = value(1, {
+      total: 0,
+      previousTotal: 0,
+      completed: 0,
+      upcoming: 0,
+      cancelled: 0,
+      noShows: 0,
+    });
+    const attentionAgg = value(2, {
+      documentsToVerify: 0,
+      stripeIssues: 0,
+      reportsToModerate: 0,
+      bookingsWithIssues: 0,
+      failedPayments: 0,
+    });
+    const subCounts = value(3, {
+      paid: 0,
+      trialing: 0,
+      clientPaid: 0,
+      soloPaid: 0,
+      suitePaid: 0,
+    });
+    const subRevenueRows = value(4, [] as Array<{
+      planType: string;
+      billingInterval: string;
+      count: string;
+    }>);
+    const sectionBookings = value(5, { client: 0, solo: 0, suite: 0 });
+    const paymentTotals = value(6, {
+      totalGrossPayments: 0,
+      totalCommission: 0,
+      commissionRate: AdminPaymentService.COMMISSION_RATE ?? 0.015,
+    });
+    const avgSoloRating = value(7, null as number | null);
+    const latestPurchases = value(8, [] as any[]);
+    const supportSnippet = value(9, {
+      openTickets: 0,
+      avgFirstReplyHours: null as number | null,
+      recentTickets: [] as any[],
+    });
 
     const revenueByBucket = this.partitionSubscriptionRevenue(subRevenueRows);
     const subscriptionRevenueGross = round(revenueByBucket.all);
@@ -383,73 +438,112 @@ export class AdminDashboardService {
   }
 
   private static async queryNeedsAttention() {
-    const [userRow] = await sequelize.query<{
-      documentsToVerify: string;
-      stripeIssues: string;
-    }>(
-      `SELECT
-         (
+    let documentsToVerify = 0;
+    let stripeIssues = 0;
+    let reportsToModerate = 0;
+    let bookingsWithIssues = 0;
+    let failedPayments = 0;
+
+    try {
+      const [userRow] = await sequelize.query<{
+        documentsToVerify: string;
+        stripeIssues: string;
+      }>(
+        `SELECT
+           (
+             COUNT(*) FILTER (
+               WHERE u."identityDocumentUrl" IS NOT NULL AND u."identityVerified" = false
+             )
+             + COUNT(*) FILTER (
+               WHERE u."professionalDocumentUrl" IS NOT NULL AND u."professionalVerified" = false
+             )
+             + COUNT(*) FILTER (
+               WHERE u."businessDocumentUrl" IS NOT NULL AND u."businessVerified" = false
+             )
+           )::text AS "documentsToVerify",
            COUNT(*) FILTER (
-             WHERE u."identityDocumentUrl" IS NOT NULL AND u."identityVerified" = false
-           )
-           + COUNT(*) FILTER (
-             WHERE u."professionalDocumentUrl" IS NOT NULL AND u."professionalVerified" = false
-           )
-           + COUNT(*) FILTER (
-             WHERE u."businessDocumentUrl" IS NOT NULL AND u."businessVerified" = false
-           )
-         )::text AS "documentsToVerify",
-         COUNT(*) FILTER (
-           WHERE u.role IN ('solo', 'suite')
-             AND COALESCE(u."isTeamMember", false) = false
-             AND (
-               (
-                 u."stripeConnectAccountId" IS NOT NULL
-                 AND (
-                   u."stripeConnectChargesEnabled" = false
-                   OR u."stripeConnectPayoutsEnabled" = false
+             WHERE u.role IN ('solo', 'suite')
+               AND COALESCE(u."isTeamMember", false) = false
+               AND (
+                 (
+                   u."stripeConnectAccountId" IS NOT NULL
+                   AND (
+                     u."stripeConnectChargesEnabled" = false
+                     OR u."stripeConnectPayoutsEnabled" = false
+                   )
+                 )
+                 OR (
+                   u."stripeConnectDetailsSubmitted" = true
+                   AND u."stripeConnectChargesEnabled" = false
                  )
                )
-               OR (
-                 u."stripeConnectDetailsSubmitted" = true
-                 AND u."stripeConnectChargesEnabled" = false
-               )
-             )
-         )::text AS "stripeIssues"
-       FROM "Users" u
-       WHERE u."deletedAt" IS NULL`,
-      { type: QueryTypes.SELECT }
-    );
+           )::text AS "stripeIssues"
+         FROM "Users" u
+         WHERE u."deletedAt" IS NULL`,
+        { type: QueryTypes.SELECT }
+      );
+      documentsToVerify = toInt(userRow?.documentsToVerify);
+      stripeIssues = toInt(userRow?.stripeIssues);
+    } catch (error) {
+      console.error("Overview needsAttention users query failed:", error);
+    }
 
-    const [modRow] = await sequelize.query<{
-      reportsToModerate: string;
-      bookingsWithIssues: string;
-      failedPayments: string;
-    }>(
-      `SELECT
-         (
-           (SELECT COUNT(*) FROM "ContentReports" WHERE status = 'pending')
-           + (SELECT COUNT(*) FROM "ReviewFlags" WHERE status = 'pending')
-           + (SELECT COUNT(*) FROM "Reviews" WHERE status = 'pending')
-         )::text AS "reportsToModerate",
-         (
-           SELECT COUNT(*) FROM "Appointments" a
-           WHERE a."deletedAt" IS NULL
-             AND (a.status = 'deposit_expired' OR a."paymentStatus" = 'failed')
-         )::text AS "bookingsWithIssues",
-         (
-           SELECT COUNT(*) FROM "Appointments" a
-           WHERE a."deletedAt" IS NULL AND a."paymentStatus" = 'failed'
-         )::text AS "failedPayments"`,
-      { type: QueryTypes.SELECT }
-    );
+    try {
+      const [modRow] = await sequelize.query<{
+        reportsToModerate: string;
+        bookingsWithIssues: string;
+        failedPayments: string;
+      }>(
+        `SELECT
+           (
+             COALESCE((SELECT COUNT(*) FROM "ContentReports" WHERE status = 'pending'), 0)
+             + COALESCE((SELECT COUNT(*) FROM "ReviewFlags" WHERE status = 'pending'), 0)
+             + COALESCE((SELECT COUNT(*) FROM "Reviews" WHERE status = 'pending'), 0)
+           )::text AS "reportsToModerate",
+           (
+             SELECT COUNT(*) FROM "Appointments" a
+             WHERE a."deletedAt" IS NULL
+               AND (a.status = 'deposit_expired' OR a."paymentStatus" = 'failed')
+           )::text AS "bookingsWithIssues",
+           (
+             SELECT COUNT(*) FROM "Appointments" a
+             WHERE a."deletedAt" IS NULL AND a."paymentStatus" = 'failed'
+           )::text AS "failedPayments"`,
+        { type: QueryTypes.SELECT }
+      );
+      reportsToModerate = toInt(modRow?.reportsToModerate);
+      bookingsWithIssues = toInt(modRow?.bookingsWithIssues);
+      failedPayments = toInt(modRow?.failedPayments);
+    } catch (error) {
+      console.error("Overview needsAttention moderation query failed:", error);
+      // Fall back to appointment-only issue counts if report tables are missing.
+      try {
+        const [apptRow] = await sequelize.query<{
+          bookingsWithIssues: string;
+          failedPayments: string;
+        }>(
+          `SELECT
+             COUNT(*) FILTER (
+               WHERE a.status = 'deposit_expired' OR a."paymentStatus" = 'failed'
+             )::text AS "bookingsWithIssues",
+             COUNT(*) FILTER (WHERE a."paymentStatus" = 'failed')::text AS "failedPayments"
+           FROM "Appointments" a
+           WHERE a."deletedAt" IS NULL`,
+          { type: QueryTypes.SELECT }
+        );
+        bookingsWithIssues = toInt(apptRow?.bookingsWithIssues);
+        failedPayments = toInt(apptRow?.failedPayments);
+      } catch (inner) {
+        console.error("Overview appointment issue fallback failed:", inner);
+      }
+    }
 
     return {
-      documentsToVerify: toInt(userRow?.documentsToVerify),
-      stripeIssues: toInt(userRow?.stripeIssues),
-      reportsToModerate: toInt(modRow?.reportsToModerate),
-      bookingsWithIssues: toInt(modRow?.bookingsWithIssues),
-      failedPayments: toInt(modRow?.failedPayments),
+      documentsToVerify,
+      stripeIssues,
+      reportsToModerate,
+      bookingsWithIssues,
+      failedPayments,
     };
   }
 
@@ -489,29 +583,56 @@ export class AdminDashboardService {
   }
 
   private static async querySubscriptionRevenueRows(start: Date, end: Date) {
-    return sequelize.query<{
-      planType: string;
-      billingInterval: string;
-      count: string;
-    }>(
-      `SELECT
-         s."planType" AS "planType",
-         CASE
-           WHEN COALESCE(s.metadata->>'billingInterval', '') IN ('year', 'yearly')
-             OR COALESCE(s.metadata->>'storeProductId', '') ILIKE '%yearly%'
-           THEN 'year'
-           ELSE 'month'
-         END AS "billingInterval",
-         COUNT(*)::text AS count
-       FROM "Subscriptions" s
-       WHERE s."createdAt" BETWEEN :start AND :end
-         AND s."planType" IN (:plans)
-       GROUP BY s."planType", 2`,
-      {
-        replacements: { start, end, plans: PAID_PLAN_TYPES },
-        type: QueryTypes.SELECT,
+    try {
+      return await sequelize.query<{
+        planType: string;
+        billingInterval: string;
+        count: string;
+      }>(
+        `SELECT
+           s."planType" AS "planType",
+           CASE
+             WHEN COALESCE(s.metadata->>'billingInterval', '') IN ('year', 'yearly')
+               OR COALESCE(s.metadata->>'storeProductId', '') ILIKE '%yearly%'
+             THEN 'year'
+             ELSE 'month'
+           END AS "billingInterval",
+           COUNT(*)::text AS count
+         FROM "Subscriptions" s
+         WHERE s."createdAt" BETWEEN :start AND :end
+           AND s."planType" IN (:plans)
+         GROUP BY s."planType", 2`,
+        {
+          replacements: { start, end, plans: PAID_PLAN_TYPES },
+          type: QueryTypes.SELECT,
+        }
+      );
+    } catch (error) {
+      console.error("Overview subscription revenue query failed:", error);
+      try {
+        return await sequelize.query<{
+          planType: string;
+          billingInterval: string;
+          count: string;
+        }>(
+          `SELECT
+             s."planType" AS "planType",
+             'month'::text AS "billingInterval",
+             COUNT(*)::text AS count
+           FROM "Subscriptions" s
+           WHERE s."createdAt" BETWEEN :start AND :end
+             AND s."planType" IN (:plans)
+           GROUP BY s."planType"`,
+          {
+            replacements: { start, end, plans: PAID_PLAN_TYPES },
+            type: QueryTypes.SELECT,
+          }
+        );
+      } catch (inner) {
+        console.error("Overview subscription revenue fallback failed:", inner);
+        return [];
       }
-    );
+    }
   }
 
   private static partitionSubscriptionRevenue(
@@ -568,66 +689,84 @@ export class AdminDashboardService {
   }
 
   private static async getSupportSnippet() {
-    const now = new Date();
-    const last7Start = new Date(now);
-    last7Start.setDate(last7Start.getDate() - 7);
-
-    const [statsRow, ticketRows] = await Promise.all([
-      sequelize.query<{ openTickets: string; avgHours: string | null }>(
-        `SELECT
-           (SELECT COUNT(*)::text FROM "SupportTickets" WHERE status = 'open') AS "openTickets",
-           (
-             SELECT AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) / 3600.0)::text
-             FROM "SupportTickets"
-             WHERE "firstResponseAt" IS NOT NULL
-               AND "firstResponseAt" BETWEEN :start AND :end
-           ) AS "avgHours"`,
-        {
-          replacements: { start: last7Start, end: now },
-          type: QueryTypes.SELECT,
-        }
-      ),
-      sequelize.query<{
+    const empty = {
+      openTickets: 0,
+      avgFirstReplyHours: null as number | null,
+      recentTickets: [] as Array<{
         id: string;
         subject: string;
+        user: string;
+        age: string;
         status: string;
-        createdAt: Date;
-        userName: string | null;
-      }>(
-        `SELECT
-           t.id,
-           t.subject,
-           t.status,
-           t."createdAt" AS "createdAt",
-           u.name AS "userName"
-         FROM "SupportTickets" t
-         LEFT JOIN "Users" u ON u.id = t."userId"
-         ORDER BY t."createdAt" DESC
-         LIMIT 3`,
-        { type: QueryTypes.SELECT }
-      ),
-    ]);
-
-    const stats = statsRow?.[0];
-    const avgHoursRaw = parseFloat(stats?.avgHours || "");
-    const avgFirstReplyHours = Number.isFinite(avgHoursRaw)
-      ? Math.round(avgHoursRaw * 10) / 10
-      : null;
-
-    const recentTickets = (ticketRows || []).map((t) => ({
-      id: t.id,
-      subject: safeText(t.subject, 120) || "Support request",
-      user: safeText(t.userName, 80) || "User",
-      age: this.formatRelativeAge(t.createdAt),
-      status: this.formatTicketStatus(t.status),
-      statusKey: t.status,
-    }));
-
-    return {
-      openTickets: toInt(stats?.openTickets),
-      avgFirstReplyHours,
-      recentTickets,
+        statusKey: string;
+      }>,
     };
+
+    try {
+      const now = new Date();
+      const last7Start = new Date(now);
+      last7Start.setDate(last7Start.getDate() - 7);
+
+      const [statsRow, ticketRows] = await Promise.all([
+        sequelize.query<{ openTickets: string; avgHours: string | null }>(
+          `SELECT
+             (SELECT COUNT(*)::text FROM "SupportTickets" WHERE status = 'open') AS "openTickets",
+             (
+               SELECT AVG(EXTRACT(EPOCH FROM ("firstResponseAt" - "createdAt")) / 3600.0)::text
+               FROM "SupportTickets"
+               WHERE "firstResponseAt" IS NOT NULL
+                 AND "firstResponseAt" BETWEEN :start AND :end
+             ) AS "avgHours"`,
+          {
+            replacements: { start: last7Start, end: now },
+            type: QueryTypes.SELECT,
+          }
+        ),
+        sequelize.query<{
+          id: string;
+          subject: string;
+          status: string;
+          createdAt: Date;
+          userName: string | null;
+        }>(
+          `SELECT
+             t.id,
+             t.subject,
+             t.status,
+             t."createdAt" AS "createdAt",
+             u.name AS "userName"
+           FROM "SupportTickets" t
+           LEFT JOIN "Users" u ON u.id = t."userId"
+           ORDER BY t."createdAt" DESC
+           LIMIT 3`,
+          { type: QueryTypes.SELECT }
+        ),
+      ]);
+
+      const stats = statsRow?.[0];
+      const avgHoursRaw = parseFloat(stats?.avgHours || "");
+      const avgFirstReplyHours = Number.isFinite(avgHoursRaw)
+        ? Math.round(avgHoursRaw * 10) / 10
+        : null;
+
+      const recentTickets = (ticketRows || []).map((t) => ({
+        id: t.id,
+        subject: safeText(t.subject, 120) || "Support request",
+        user: safeText(t.userName, 80) || "User",
+        age: this.formatRelativeAge(t.createdAt),
+        status: this.formatTicketStatus(t.status),
+        statusKey: t.status,
+      }));
+
+      return {
+        openTickets: toInt(stats?.openTickets),
+        avgFirstReplyHours,
+        recentTickets,
+      };
+    } catch (error) {
+      console.error("Overview support snippet failed:", error);
+      return empty;
+    }
   }
 
   private static async getAverageProviderRating(role: string) {
