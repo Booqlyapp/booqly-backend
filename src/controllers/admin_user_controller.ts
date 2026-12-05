@@ -7,6 +7,7 @@ import { Marketplace } from "../models/marketplace_model";
 import { Service } from "../models/service_model";
 import { Social } from "../models/social_model";
 import { Subscription } from "../models/subscription_model";
+import { ChatService } from "../services/chat.service";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -304,6 +305,76 @@ export const getUserBookingHistoryAdmin = async (req: AuthRequest, res: Response
     res.status(500).json({
       status: false,
       message: "Unable to load booking history right now. Please try again.",
+    });
+  }
+};
+
+/**
+ * Send an in-app chat message from admin to a user (appears in mobile chat).
+ */
+export const messageUserByAdmin = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const adminId = req.userId || req.user?.id;
+    if (!adminId) {
+      res.status(401).json({
+        status: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    const { id } = req.params;
+    const content =
+      typeof req.body?.content === "string" ? req.body.content : "";
+
+    const result = await ChatService.sendAdminMessageToUser(
+      adminId,
+      id,
+      content
+    );
+
+    if ((global as any).socketService) {
+      const payload =
+        typeof result.message?.toJSON === "function"
+          ? result.message.toJSON()
+          : result.message;
+      (global as any).socketService.broadcastChatMessage(
+        result.conversationId,
+        result.recipientId,
+        {
+          data: payload,
+          conversationId: result.conversationId,
+        }
+      );
+    }
+
+    res.status(201).json({
+      status: true,
+      message: "Message sent successfully",
+      data: {
+        conversationId: result.conversationId,
+        message: result.message,
+      },
+    });
+  } catch (error: any) {
+    const statusCode = error?.statusCode || 500;
+    if (statusCode === 400 || statusCode === 404) {
+      res.status(statusCode).json({
+        status: false,
+        message:
+          statusCode === 404
+            ? "User not found"
+            : "Unable to send this message right now. Please try again.",
+      });
+      return;
+    }
+    console.error("Error sending admin message:", error);
+    res.status(500).json({
+      status: false,
+      message: "Unable to send this message right now. Please try again.",
     });
   }
 };

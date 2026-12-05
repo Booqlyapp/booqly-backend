@@ -501,4 +501,73 @@ export class ChatService {
       throw error;
     }
   }
+
+  /**
+   * Admin → user direct message that appears in the recipient's in-app chat.
+   * Conversation pairing keeps admin as a participant so existing chat APIs work.
+   */
+  static async sendAdminMessageToUser(
+    adminId: string,
+    recipientId: string,
+    content: string
+  ): Promise<{
+    message: Message;
+    conversationId: string;
+    recipientId: string;
+  }> {
+    const trimmed = String(content || '').trim();
+    if (!trimmed) {
+      throw Object.assign(new Error('Message content is required'), {
+        statusCode: 400,
+      });
+    }
+    if (trimmed.length > 2000) {
+      throw Object.assign(new Error('Message is too long'), { statusCode: 400 });
+    }
+    if (adminId === recipientId) {
+      throw Object.assign(new Error('Cannot message yourself'), {
+        statusCode: 400,
+      });
+    }
+
+    const recipient = await User.findByPk(recipientId, {
+      attributes: ['id', 'role', 'name'],
+    });
+    if (!recipient) {
+      throw Object.assign(new Error('User not found'), { statusCode: 404 });
+    }
+    if (recipient.role === 'admin') {
+      throw Object.assign(new Error('Cannot message another admin this way'), {
+        statusCode: 400,
+      });
+    }
+
+    // Clients keep the clientId slot; providers get the providerId slot.
+    const clientId = recipient.role === 'client' ? recipientId : adminId;
+    const providerId = recipient.role === 'client' ? adminId : recipientId;
+
+    const conversation = await this.getOrCreateConversation(clientId, providerId, {
+      isFriendChat: true,
+    });
+
+    const result = await this.sendMessage(
+      conversation.id,
+      adminId,
+      trimmed,
+      'text'
+    );
+
+    if (!result.canSend || !result.message) {
+      throw Object.assign(
+        new Error(result.reason || 'Unable to send message'),
+        { statusCode: 400 }
+      );
+    }
+
+    return {
+      message: result.message,
+      conversationId: conversation.id,
+      recipientId: result.recipientId || recipientId,
+    };
+  }
 }

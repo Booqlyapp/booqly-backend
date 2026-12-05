@@ -5,6 +5,7 @@ import {
   updateUserByAdmin,
   deleteUserByAdmin,
   getUserBookingHistoryAdmin,
+  messageUserByAdmin,
 } from "../controllers/admin_user_controller";
 import { authenticateToken, requireRole } from "../middlewares/auth.middleware";
 import { validate, validateQuery, validateUUID, schemas } from "../middlewares/validation.middleware";
@@ -25,6 +26,14 @@ router.get(
   validateUUID("id"),
   validateQuery(schemas.adminUserBookingHistory),
   getUserBookingHistoryAdmin
+);
+
+// Send in-app chat message to a user
+router.post(
+  "/:id/message",
+  validateUUID("id"),
+  validate(schemas.adminSendUserMessage),
+  messageUserByAdmin
 );
 
 // Update a user

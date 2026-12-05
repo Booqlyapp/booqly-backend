@@ -488,6 +488,11 @@ export const schemas = {
       }),
   }).min(1),
 
+  // Admin: send in-app chat message to a user
+  adminSendUserMessage: Joi.object({
+    content: Joi.string().trim().min(1).max(2000).required(),
+  }),
+
   createContentReport: Joi.object({
     reportedUserId: Joi.string().uuid().required(),
     contentType: Joi.string()
