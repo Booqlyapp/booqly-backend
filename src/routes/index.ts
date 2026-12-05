@@ -35,6 +35,7 @@ import WaitlistRoute from "./waitlist_route";
 import TeamMemberRoute from "./team_member_route";
 import ContactRoute from "./contact_route";
 import AdminUserRoute from "./admin_user_route";
+import AdminBookingRoute from "./admin_booking_route";
 import AdminPaymentRoute from "./admin_payment_route";
 import AdminReviewRoute from "./admin_review_route";
 import AdminContentReportRoute from "./admin_content_report_route";
@@ -100,6 +101,7 @@ if (process.env.NODE_ENV !== "production") {
 // Logging routes
 router.use("/admin", LogRoute);
 router.use("/admin/users", AdminUserRoute);
+router.use("/admin/bookings", AdminBookingRoute);
 router.use("/admin/payments", AdminPaymentRoute);
 router.use("/admin/reviews", AdminReviewRoute);
 router.use("/admin/content-reports", AdminContentReportRoute);

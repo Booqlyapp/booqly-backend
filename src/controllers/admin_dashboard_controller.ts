@@ -1,5 +1,8 @@
 import { Request, Response } from "express";
-import { AdminDashboardService } from "../services/admin_dashboard.service";
+import {
+  AdminDashboardService,
+  OverviewPeriodKey,
+} from "../services/admin_dashboard.service";
 import {
   AdminCalendarInsightsService,
   CalendarPeriod,
@@ -9,6 +12,14 @@ interface AuthRequest extends Request {
   user?: any;
   userId?: string;
 }
+
+const OVERVIEW_PERIODS: OverviewPeriodKey[] = [
+  "this_month",
+  "last_7_days",
+  "last_30_days",
+  "last_month",
+  "this_year",
+];
 
 /**
  * GET /admin/dashboard/stats
@@ -30,10 +41,41 @@ export const getDashboardStats = async (
     console.error("Error fetching admin dashboard stats:", error);
     res.status(500).json({
       status: false,
-      message:
-        error instanceof Error
-          ? error.message
-          : "Failed to fetch dashboard stats",
+      message: "Unable to load dashboard stats right now. Please try again.",
+    });
+  }
+};
+
+/**
+ * GET /admin/dashboard/overview
+ * Full admin Overview payload for the admin panel.
+ * Query: period?=this_month|last_7_days|last_30_days|last_month|this_year
+ */
+export const getDashboardOverview = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const raw = typeof req.query.period === "string" ? req.query.period : "";
+    const period = OVERVIEW_PERIODS.includes(raw as OverviewPeriodKey)
+      ? (raw as OverviewPeriodKey)
+      : "this_month";
+
+    const data = await AdminDashboardService.getOverview(period);
+
+    res.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.status(200).json({
+      status: true,
+      message: "Dashboard overview retrieved successfully",
+      data,
+    });
+  } catch (error) {
+    console.error("Error fetching admin dashboard overview:", error);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.status(500).json({
+      status: false,
+      message: "Unable to load overview right now. Please try again.",
     });
   }
 };
@@ -78,10 +120,7 @@ export const getCalendarInsights = async (
     console.error("Error fetching calendar insights:", error);
     res.status(500).json({
       status: false,
-      message:
-        error instanceof Error
-          ? error.message
-          : "Failed to fetch calendar insights",
+      message: "Unable to load calendar insights right now. Please try again.",
     });
   }
 };

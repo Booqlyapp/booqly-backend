@@ -121,6 +121,16 @@ export class AdminPaymentService {
     };
   }
 
+  /** Current-period booking gross + commission only (no previous-period compare). */
+  static async getPeriodPaymentTotals(startDate: Date, endDate: Date) {
+    const current = await this.getAppointmentPaymentStats(startDate, endDate);
+    return {
+      totalGrossPayments: this.roundMoney(current.grossPayments),
+      totalCommission: this.roundMoney(current.commission),
+      commissionRate: this.COMMISSION_RATE,
+    };
+  }
+
   static async getSummary(startDate?: string, endDate?: string) {
     const range = this.parseDateRange(startDate, endDate);
 

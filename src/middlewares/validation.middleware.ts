@@ -368,6 +368,8 @@ export const schemas = {
     limit: Joi.number().integer().min(1).max(100).optional(),
     role: Joi.string().valid('client', 'solo', 'suite', 'admin').optional(),
     status: Joi.string().valid('pending', 'verified', 'rejected').optional(),
+    // Query strings arrive as text; accept both "true"/"false" and booleans.
+    isSuspended: Joi.string().valid("true", "false").optional(),
     search: Joi.string().trim().min(1).max(100).optional(),
   }),
 
@@ -429,6 +431,26 @@ export const schemas = {
     status: Joi.string().valid('pending', 'canceled', 'postponed', 'availed', 'no_show').optional(),
   }),
 
+  // Admin: bookings list
+  adminListBookings: Joi.object({
+    page: Joi.number().integer().min(1).optional(),
+    limit: Joi.number().integer().min(1).max(100).optional(),
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+    filter: Joi.string()
+      .valid('all', 'upcoming', 'completed', 'cancelled', 'no_show', 'issue')
+      .optional(),
+    search: Joi.string().trim().min(1).max(100).optional(),
+  }),
+
+  // Admin: bookings summary KPIs
+  adminBookingSummary: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+  }),
+
   // Admin: payment analytics date range
   adminPaymentDateRange: Joi.object({
     startDate: Joi.date().iso().optional(),
@@ -458,6 +480,7 @@ export const schemas = {
     businessName: Joi.string().trim().min(2).max(100).optional().allow(null, ''),
     status: Joi.string().valid('pending', 'verified', 'rejected').optional().allow(null),
     accountVerified: Joi.boolean().optional(),
+    isSuspended: Joi.boolean().optional(),
     password: Joi.string().min(8).pattern(new RegExp('^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)')).optional()
       .messages({
         'string.min': 'Password must be at least 8 characters long',

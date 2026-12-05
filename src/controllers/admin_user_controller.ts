@@ -6,6 +6,7 @@ import { Appointment } from "../models/appointment_model";
 import { Marketplace } from "../models/marketplace_model";
 import { Service } from "../models/service_model";
 import { Social } from "../models/social_model";
+import { Subscription } from "../models/subscription_model";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -17,13 +18,15 @@ interface AuthRequest extends Request {
  */
 export const listUsers = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { page = 1, limit = 20, role, status, search } = req.query;
+    const { page = 1, limit = 20, role, status, search, isSuspended } = req.query;
 
     const pageNum = parseInt(page as string) || 1;
     const limitNum = Math.min(parseInt(limit as string) || 20, 100);
     const offset = (pageNum - 1) * limitNum;
 
-    const where: any = {};
+    const where: any = {
+      role: { [Op.ne]: "admin" },
+    };
 
     if (role) {
       where.role = role;
@@ -31,6 +34,12 @@ export const listUsers = async (req: AuthRequest, res: Response): Promise<void> 
 
     if (status) {
       where.status = status;
+    }
+
+    if (typeof isSuspended === "boolean") {
+      where.isSuspended = isSuspended;
+    } else if (isSuspended === "true" || isSuspended === "false") {
+      where.isSuspended = isSuspended === "true";
     }
 
     if (search) {
@@ -50,7 +59,7 @@ export const listUsers = async (req: AuthRequest, res: Response): Promise<void> 
       offset,
     });
 
-    const totalPages = Math.ceil(count / limitNum);
+    const totalPages = Math.ceil(count / limitNum) || 1;
 
     res.status(200).json({
       status: true,
@@ -69,7 +78,7 @@ export const listUsers = async (req: AuthRequest, res: Response): Promise<void> 
     console.error("Error listing users:", error);
     res.status(500).json({
       status: false,
-      message: "Failed to retrieve users",
+      message: "Unable to load users right now. Please try again.",
     });
   }
 };
@@ -81,7 +90,17 @@ export const getUserByIdAdmin = async (req: AuthRequest, res: Response): Promise
   try {
     const { id } = req.params;
 
-    const user = await User.findByPk(id);
+    const user = await User.findByPk(id, {
+      include: [
+        {
+          model: Subscription,
+          as: "subscriptions",
+          separate: true,
+          limit: 5,
+          order: [["createdAt", "DESC"]],
+        },
+      ],
+    });
 
     if (!user) {
       res.status(404).json({
@@ -100,7 +119,7 @@ export const getUserByIdAdmin = async (req: AuthRequest, res: Response): Promise
     console.error("Error fetching user:", error);
     res.status(500).json({
       status: false,
-      message: "Failed to retrieve user",
+      message: "Unable to load this user right now. Please try again.",
     });
   }
 };
@@ -111,7 +130,17 @@ export const getUserByIdAdmin = async (req: AuthRequest, res: Response): Promise
 export const updateUserByAdmin = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { name, email, phone, role, businessName, status, accountVerified, password } = req.body;
+    const {
+      name,
+      email,
+      phone,
+      role,
+      businessName,
+      status,
+      accountVerified,
+      isSuspended,
+      password,
+    } = req.body;
 
     const user = await User.findByPk(id);
 
@@ -119,6 +148,14 @@ export const updateUserByAdmin = async (req: AuthRequest, res: Response): Promis
       res.status(404).json({
         status: false,
         message: "User not found",
+      });
+      return;
+    }
+
+    if (req.userId && req.userId === id && isSuspended === true) {
+      res.status(400).json({
+        status: false,
+        message: "You cannot suspend your own admin account",
       });
       return;
     }
@@ -142,7 +179,8 @@ export const updateUserByAdmin = async (req: AuthRequest, res: Response): Promis
     if (businessName !== undefined) updates.businessName = businessName;
     if (status !== undefined) updates.status = status;
     if (accountVerified !== undefined) updates.accountVerified = accountVerified;
-    if (password) updates.password = await bcryptjs.hash(password, 8);
+    if (isSuspended !== undefined) updates.isSuspended = isSuspended;
+    if (password) updates.password = await bcryptjs.hash(password, 12);
 
     await user.update(updates);
 
@@ -155,7 +193,7 @@ export const updateUserByAdmin = async (req: AuthRequest, res: Response): Promis
     console.error("Error updating user:", error);
     res.status(500).json({
       status: false,
-      message: "Failed to update user",
+      message: "Unable to update this user right now. Please try again.",
     });
   }
 };
@@ -265,7 +303,7 @@ export const getUserBookingHistoryAdmin = async (req: AuthRequest, res: Response
     console.error("Error fetching user booking history:", error);
     res.status(500).json({
       status: false,
-      message: "Failed to retrieve user booking history",
+      message: "Unable to load booking history right now. Please try again.",
     });
   }
 };
@@ -306,7 +344,7 @@ export const deleteUserByAdmin = async (req: AuthRequest, res: Response): Promis
     console.error("Error deleting user:", error);
     res.status(500).json({
       status: false,
-      message: "Failed to delete user",
+      message: "Unable to delete this user right now. Please try again.",
     });
   }
 };
