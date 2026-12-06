@@ -451,6 +451,43 @@ export const schemas = {
       .optional(),
   }),
 
+  // Admin: verification queue
+  adminListVerification: Joi.object({
+    page: Joi.number().integer().min(1).optional(),
+    limit: Joi.number().integer().min(1).max(100).optional(),
+    status: Joi.string()
+      .valid('pending', 'approved', 'rejected', 'all')
+      .optional(),
+    docType: Joi.string()
+      .valid('identity', 'professional', 'business', 'all')
+      .optional(),
+    search: Joi.string().trim().min(1).max(100).optional(),
+  }),
+
+  // Admin: subscriptions summary
+  adminSubscriptionSummary: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+  }),
+
+  // Admin: subscription activity list
+  adminListSubscriptions: Joi.object({
+    page: Joi.number().integer().min(1).optional(),
+    limit: Joi.number().integer().min(1).max(100).optional(),
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+    filter: Joi.string()
+      .valid('all', 'new', 'renewed', 'upgraded', 'downgraded', 'trial', 'canceled')
+      .optional(),
+  }),
+
+  // Admin: reject verification document
+  adminRejectVerification: Joi.object({
+    reason: Joi.string().trim().min(1).max(500).required(),
+  }),
+
   // Admin: payment analytics date range
   adminPaymentDateRange: Joi.object({
     startDate: Joi.date().iso().optional(),
