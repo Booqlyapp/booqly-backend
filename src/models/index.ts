@@ -38,6 +38,7 @@ import initSupportTicket, { SupportTicket } from "./support_ticket_model";
 import initSupportTicketMessage, {
   SupportTicketMessage,
 } from "./support_ticket_message_model";
+import initAdminActivity, { AdminActivity } from "./admin_activity_model";
 import initPortfolioCollection, {
   PortfolioCollection,
 } from "./portfolio_collection_model";
@@ -48,7 +49,7 @@ import initPortfolioCollectionMember, {
   PortfolioCollectionMember,
 } from "./portfolio_collection_member_model";
 
-export { Category, Subcategory, Promotion, ServiceAddOn, Friend, ExternalAppointment, BlockedTime, Waitlist, Video, VideoLike, VideoComment, VideoCommentReaction, VideoFollow, TeamMemberPermission, ContentReport, Announcement, SupportTicket, SupportTicketMessage, PortfolioCollection, PortfolioCollectionItem, PortfolioCollectionMember };
+export { Category, Subcategory, Promotion, ServiceAddOn, Friend, ExternalAppointment, BlockedTime, Waitlist, Video, VideoLike, VideoComment, VideoCommentReaction, VideoFollow, TeamMemberPermission, ContentReport, Announcement, SupportTicket, SupportTicketMessage, AdminActivity, PortfolioCollection, PortfolioCollectionItem, PortfolioCollectionMember };
 
 export function initModels(sequelize: Sequelize) {
   initUser(sequelize);
@@ -86,6 +87,7 @@ export function initModels(sequelize: Sequelize) {
   initAnnouncement(sequelize);
   initSupportTicket(sequelize);
   initSupportTicketMessage(sequelize);
+  initAdminActivity(sequelize);
   initPortfolioCollection(sequelize);
   initPortfolioCollectionItem(sequelize);
   initPortfolioCollectionMember(sequelize);
@@ -698,6 +700,12 @@ export function initModels(sequelize: Sequelize) {
     as: "supportTicketMessages",
   });
 
+  Log.belongsTo(User, { foreignKey: "userId", as: "user" });
+  User.hasMany(Log, { foreignKey: "userId", as: "logs" });
+
+  AdminActivity.belongsTo(User, { foreignKey: "actorId", as: "actor" });
+  User.hasMany(AdminActivity, { foreignKey: "actorId", as: "adminActivities" });
+
   Marketplace.hasMany(BlockedTime, {
     foreignKey: "marketplaceId",
     as: "blockedTimes",
@@ -779,6 +787,7 @@ export function initModels(sequelize: Sequelize) {
     Referral,
     ReferralInvite,
     Log,
+    AdminActivity,
     Category,
     Subcategory,
     Promotion,

@@ -1,9 +1,30 @@
 import { Request, Response } from "express";
 import { AnnouncementService } from "../services/announcement.service";
+import { AdminActivityService } from "../services/admin_activity.service";
 
 interface AuthRequest extends Request {
   user?: any;
   userId?: string;
+}
+
+async function recordAnnouncementActivity(
+  req: AuthRequest,
+  what: string,
+  title: string | undefined,
+  id: string,
+  note?: string | null
+) {
+  const actorId = req.userId || req.user?.id;
+  if (!actorId) return;
+  await AdminActivityService.record({
+    actorId,
+    type: "Account",
+    what,
+    on: title ? `Announcement "${title}"` : `Announcement ${id}`,
+    note: note || null,
+    targetType: "announcement",
+    targetId: id,
+  });
 }
 
 export const getAnnouncementStats = async (
@@ -89,6 +110,19 @@ export const createAnnouncement = async (
       createdById: req.userId,
     });
 
+    const created = data as any;
+    const createdStatus = String(created?.status || "");
+    await recordAnnouncementActivity(
+      req,
+      createdStatus === "published"
+        ? `Published announcement "${created?.title || req.body?.title || ""}"`
+        : createdStatus === "scheduled"
+          ? `Scheduled announcement "${created?.title || req.body?.title || ""}"`
+          : `Created announcement "${created?.title || req.body?.title || ""}"`,
+      created?.title || req.body?.title,
+      created?.id || "",
+    );
+
     res.status(201).json({
       status: true,
       message: "Announcement created successfully",
@@ -108,6 +142,12 @@ export const updateAnnouncement = async (
 ): Promise<void> => {
   try {
     const data = await AnnouncementService.update(req.params.id, req.body);
+    await recordAnnouncementActivity(
+      req,
+      "Updated announcement",
+      (data as any)?.title,
+      req.params.id
+    );
     res.status(200).json({
       status: true,
       message: "Announcement updated successfully",
@@ -131,6 +171,12 @@ export const publishAnnouncement = async (
 ): Promise<void> => {
   try {
     const data = await AnnouncementService.publish(req.params.id);
+    await recordAnnouncementActivity(
+      req,
+      `Published announcement "${(data as any)?.title || req.params.id}"`,
+      (data as any)?.title,
+      req.params.id
+    );
     res.status(200).json({
       status: true,
       message: "Announcement published successfully",
@@ -154,6 +200,13 @@ export const scheduleAnnouncement = async (
 ): Promise<void> => {
   try {
     const data = await AnnouncementService.schedule(req.params.id, req.body.scheduledAt);
+    await recordAnnouncementActivity(
+      req,
+      `Scheduled announcement "${(data as any)?.title || req.params.id}"`,
+      (data as any)?.title,
+      req.params.id,
+      req.body.scheduledAt ? `For ${req.body.scheduledAt}` : null
+    );
     res.status(200).json({
       status: true,
       message: "Announcement scheduled successfully",
@@ -177,6 +230,12 @@ export const unpublishAnnouncement = async (
 ): Promise<void> => {
   try {
     const data = await AnnouncementService.unpublish(req.params.id);
+    await recordAnnouncementActivity(
+      req,
+      `Unpublished announcement "${(data as any)?.title || req.params.id}"`,
+      (data as any)?.title,
+      req.params.id
+    );
     res.status(200).json({
       status: true,
       message: "Announcement moved to drafts",
@@ -196,7 +255,19 @@ export const deleteAnnouncement = async (
   res: Response
 ): Promise<void> => {
   try {
+    let deletedTitle: string | undefined;
+    try {
+      deletedTitle = ((await AnnouncementService.getById(req.params.id)) as any)?.title;
+    } catch {
+      deletedTitle = undefined;
+    }
     const data = await AnnouncementService.remove(req.params.id);
+    await recordAnnouncementActivity(
+      req,
+      `Deleted announcement "${deletedTitle || req.params.id}"`,
+      deletedTitle,
+      req.params.id
+    );
     res.status(200).json({
       status: true,
       message: "Announcement deleted successfully",

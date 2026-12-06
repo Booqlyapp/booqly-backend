@@ -11,6 +11,7 @@ import { ensureReviewFlagsTable } from "./utils/ensure-review-flags-table";
 import { ensureContentReportsTable } from "./utils/ensure-content-reports-table";
 import { ensureAnnouncementsTable } from "./utils/ensure-announcements-table";
 import { ensureSupportTicketsTables } from "./utils/ensure-support-tickets-tables";
+import { ensureAdminActivityInfra } from "./utils/ensure-admin-activity";
 import { ensureVideosShortCodeColumn, backfillVideoShortCodes } from "./utils/ensure-video-short-codes";
 import { backfillMarketplaceCustomLinks } from "./utils/marketplace-custom-link";
 import { initModels } from "./models/index";
@@ -154,6 +155,7 @@ sequelize
     await ensureContentReportsTable(sequelize);
     await ensureAnnouncementsTable(sequelize);
     await ensureSupportTicketsTables(sequelize);
+    await ensureAdminActivityInfra(sequelize);
     await ensureVideosShortCodeColumn(sequelize);
     void backfillVideoShortCodes(sequelize);
     void backfillMarketplaceCustomLinks();

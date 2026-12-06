@@ -16,6 +16,8 @@ interface UserAttributes {
   password: string;
   phone: string | null;
   role: "client" | "solo" | "suite" | "admin";
+  /** Granular admin panel role. Null/ignored for non-admins. */
+  adminRole: "owner" | "support" | "finance" | "trust_safety" | null;
   businessName: string | null;
   status: "pending" | "verified" | "rejected" | null;
   accountVerified: boolean | false;
@@ -66,6 +68,7 @@ export class User
   declare password: string;
   declare phone: string | null;
   declare role: "client" | "solo" | "suite" | "admin";
+  declare adminRole: "owner" | "support" | "finance" | "trust_safety" | null;
   declare businessName: string | null;
   declare status: "pending" | "verified" | "rejected" | null;
   declare accountVerified: boolean | false;
@@ -126,6 +129,11 @@ export default function initUser(sequelize: Sequelize) {
       role: {
         type: DataTypes.ENUM("client", "solo", "suite", "admin"),
         allowNull: false,
+      },
+      adminRole: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+        defaultValue: null,
       },
       status: {
         type: DataTypes.ENUM("pending", "verified", "rejected"),

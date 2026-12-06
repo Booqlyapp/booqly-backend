@@ -47,6 +47,7 @@ async function main() {
       email,
       password: hashedPassword,
       role: "admin",
+      adminRole: "owner",
       status: "verified",
       accountVerified: true,
       freeBookingUsed: false,
@@ -54,7 +55,13 @@ async function main() {
   });
 
   if (!created) {
-    await user.update({ role: "admin", password: hashedPassword, status: "verified", accountVerified: true });
+    await user.update({
+      role: "admin",
+      adminRole: (user as any).adminRole || "owner",
+      password: hashedPassword,
+      status: "verified",
+      accountVerified: true,
+    } as any);
     console.log(`Existing user ${email} promoted to admin.`);
   } else {
     console.log(`Admin user ${email} created.`);

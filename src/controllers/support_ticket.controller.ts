@@ -2,6 +2,8 @@ import path from "path";
 import { Request, Response } from "express";
 import { ContactService } from "../services/contact.service";
 import { SupportTicketService } from "../services/support_ticket.service";
+import { AdminActivityService } from "../services/admin_activity.service";
+import { SupportTicket } from "../models/support_ticket_model";
 import { localFileStorage } from "../utils/local-storage";
 
 interface AuthRequest extends Request {
@@ -107,7 +109,29 @@ export const createSupportTicketAdmin = async (req: AuthRequest, res: Response):
 
 export const updateSupportTicketAdmin = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const previous =
+      req.body?.status === "resolved"
+        ? await SupportTicket.findByPk(req.params.id, { attributes: ["id", "status"] })
+        : null;
+    const previousStatus = previous?.status;
     const data = await SupportTicketService.update(req.params.id, req.body);
+
+    const actorId = req.userId || req.user?.id;
+    if (
+      actorId &&
+      req.body?.status === "resolved" &&
+      previousStatus !== "resolved"
+    ) {
+      const ticketNumber = (data as any)?.ticketNumber || req.params.id;
+      await AdminActivityService.record({
+        actorId,
+        type: "Account",
+        what: `Resolved ticket ${ticketNumber}`,
+        on: `Ticket ${ticketNumber}`,
+        targetType: "support_ticket",
+        targetId: req.params.id,
+      });
+    }
     res.status(200).json({
       status: true,
       message: "Support ticket updated successfully",
@@ -142,6 +166,17 @@ export const addSupportTicketMessageAdmin = async (
       attachments: req.body.attachments,
       isInternal: req.body.isInternal,
       isAdmin: true,
+    });
+
+    const ticketNumber = (data as any)?.ticketNumber || req.params.id;
+    await AdminActivityService.record({
+      actorId: req.userId,
+      type: "Account",
+      what: `Replied to ticket ${ticketNumber}`,
+      on: `Ticket ${ticketNumber}`,
+      note: req.body.isInternal ? "Internal note" : null,
+      targetType: "support_ticket",
+      targetId: req.params.id,
     });
 
     res.status(201).json({

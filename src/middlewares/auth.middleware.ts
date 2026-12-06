@@ -87,6 +87,47 @@ export const requireRole = (roles: string | string[]) => {
 };
 
 /**
+ * Granular admin-panel permission (owner/support/finance/trust_safety).
+ * Requires authenticateToken + role admin first.
+ */
+export const requireAdminPermission = (
+  permission:
+    | "view_users"
+    | "bookings"
+    | "money"
+    | "verification"
+    | "moderation"
+    | "suspend"
+    | "roles"
+) => {
+  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+    if (!req.user || req.user.role !== "admin") {
+      res.status(403).json({
+        status: false,
+        message: "Insufficient permissions",
+      });
+      return;
+    }
+
+    const {
+      adminHasPermission,
+      normalizeAdminRole,
+    } = require("../services/admin_rbac") as typeof import("../services/admin_rbac");
+
+    const adminRole = normalizeAdminRole((req.user as any).adminRole);
+    if (!adminHasPermission(adminRole, permission)) {
+      res.status(403).json({
+        status: false,
+        message: "Your admin role cannot perform this action.",
+      });
+      return;
+    }
+
+    next();
+  };
+};
+
+/**
  * Check if user is verified
  */
 export const requireVerification = (req: AuthRequest, res: Response, next: NextFunction): void => {

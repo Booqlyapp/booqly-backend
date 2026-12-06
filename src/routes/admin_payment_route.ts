@@ -9,12 +9,20 @@ import {
   listFailedAndRefunded,
   listPaymentProblems,
 } from '../controllers/admin_payment_controller';
-import { authenticateToken, requireRole } from '../middlewares/auth.middleware';
+import {
+  authenticateToken,
+  requireRole,
+  requireAdminPermission,
+} from '../middlewares/auth.middleware';
 import { validateQuery, schemas } from '../middlewares/validation.middleware';
 
 const router = Router();
 
-router.use(authenticateToken, requireRole('admin'));
+router.use(
+  authenticateToken,
+  requireRole('admin'),
+  requireAdminPermission('money')
+);
 
 router.get('/summary', validateQuery(schemas.adminPaymentDateRange), getPaymentSummary);
 router.get(

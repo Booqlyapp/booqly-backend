@@ -16,7 +16,6 @@ import AnalyticsRoute from "./analytics_route";
 import ProviderAnalyticsRoute from "./provider_analytics_route";
 import SearchRoute from "./search_route";
 import DebugRoute from "./debug_route";
-import LogRoute from "./log_route";
 import CategoryRoute from "./category_route";
 import PromotionRoute from "./promotion_route";
 import PromoUrlRoute from "./promo_url_route";
@@ -44,6 +43,7 @@ import AdminAnnouncementRoute from "./admin_announcement_route";
 import AdminSupportRoute from "./admin_support_route";
 import AdminVerificationRoute from "./admin_verification_route";
 import AdminSubscriptionRoute from "./admin_subscription_route";
+import AdminActivityRoute from "./admin_activity_route";
 import SupportRoute from "./support_route";
 import ContentReportRoute from "./content_report_route";
 import StripeConnectRoute from "./stripe_connect_route";
@@ -100,8 +100,6 @@ if (process.env.NODE_ENV !== "production") {
   router.use("/debug", DebugRoute);
 }
 
-// Logging routes
-router.use("/admin", LogRoute);
 router.use("/admin/users", AdminUserRoute);
 router.use("/admin/bookings", AdminBookingRoute);
 router.use("/admin/payments", AdminPaymentRoute);
@@ -112,6 +110,7 @@ router.use("/admin/announcements", AdminAnnouncementRoute);
 router.use("/admin/support", AdminSupportRoute);
 router.use("/admin/verification", AdminVerificationRoute);
 router.use("/admin/subscriptions", AdminSubscriptionRoute);
+router.use("/admin", AdminActivityRoute);
 router.use("/support", SupportRoute);
 router.use("/content-reports", ContentReportRoute);
 router.use("/categories", CategoryRoute);

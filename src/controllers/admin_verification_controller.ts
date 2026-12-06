@@ -4,6 +4,8 @@ import {
   VerificationDocType,
   VerificationFilterStatus,
 } from "../services/admin_verification.service";
+import { AdminActivityService } from "../services/admin_activity.service";
+import { User } from "../models/user_model";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -28,6 +30,55 @@ function parseDocType(value: unknown): VerificationDocType | null {
   return DOC_TYPES.has(key as VerificationDocType)
     ? (key as VerificationDocType)
     : null;
+}
+
+const DOC_LABELS: Record<VerificationDocType, string> = {
+  identity: "government ID",
+  professional: "professional licence",
+  business: "business document",
+};
+
+async function loadVerificationTarget(userId: string) {
+  try {
+    const user = await User.findByPk(userId, {
+      attributes: ["id", "name", "email", "businessName"],
+    });
+    return {
+      name: user?.name || user?.email || "user",
+      email: user?.email || userId,
+    };
+  } catch {
+    return { name: "user", email: userId };
+  }
+}
+
+async function recordVerificationActivity(
+  req: AuthRequest,
+  userId: string,
+  docType: VerificationDocType,
+  verb: "Approved" | "Rejected" | "Requested upload",
+  target: { name: string; email: string },
+  note?: string | null
+) {
+  const actorId = req.userId || req.user?.id;
+  if (!actorId) return;
+  const label = DOC_LABELS[docType];
+  const what =
+    verb === "Requested upload"
+      ? `Requested upload of ${target.name}'s ${label}`
+      : `${verb} ${target.name}'s ${label}`;
+  await AdminActivityService.record({
+    actorId,
+    type: "Verification",
+    what,
+    on:
+      verb === "Approved" && docType === "identity"
+        ? "Verified Member"
+        : `${target.email} · ${label}`,
+    note: note || null,
+    targetType: "verification",
+    targetId: `${userId}__${docType}`,
+  });
 }
 
 function parseStatus(value: unknown): VerificationFilterStatus {
@@ -155,10 +206,10 @@ export const approveVerification = async (
       return;
     }
 
-    const data = await AdminVerificationService.approve(
-      String(req.params.userId),
-      docType
-    );
+    const userId = String(req.params.userId);
+    const target = await loadVerificationTarget(userId);
+    const data = await AdminVerificationService.approve(userId, docType);
+    await recordVerificationActivity(req, userId, docType, "Approved", target);
     res.status(200).json({
       status: true,
       message: "Document approved",
@@ -196,10 +247,16 @@ export const rejectVerification = async (
 
     const reason =
       typeof req.body?.reason === "string" ? req.body.reason : "";
-    const data = await AdminVerificationService.reject(
-      String(req.params.userId),
+    const userId = String(req.params.userId);
+    const target = await loadVerificationTarget(userId);
+    const data = await AdminVerificationService.reject(userId, docType, reason);
+    await recordVerificationActivity(
+      req,
+      userId,
       docType,
-      reason
+      "Rejected",
+      target,
+      reason.trim() || null
     );
     res.status(200).json({
       status: true,
@@ -236,9 +293,15 @@ export const requestVerificationUpload = async (
       return;
     }
 
-    const data = await AdminVerificationService.requestUpload(
-      String(req.params.userId),
-      docType
+    const userId = String(req.params.userId);
+    const target = await loadVerificationTarget(userId);
+    const data = await AdminVerificationService.requestUpload(userId, docType);
+    await recordVerificationActivity(
+      req,
+      userId,
+      docType,
+      "Requested upload",
+      target
     );
     res.status(200).json({
       status: true,

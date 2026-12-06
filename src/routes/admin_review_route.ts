@@ -7,12 +7,20 @@ import {
   deleteReviewByAdmin,
   updateSemiVerifiedStatus,
 } from "../controllers/admin_review_controller";
-import { authenticateToken, requireRole } from "../middlewares/auth.middleware";
+import {
+  authenticateToken,
+  requireRole,
+  requireAdminPermission,
+} from "../middlewares/auth.middleware";
 import { validate, validateQuery, validateUUID, schemas } from "../middlewares/validation.middleware";
 
 const router = Router();
 
-router.use(authenticateToken, requireRole("admin"));
+router.use(
+  authenticateToken,
+  requireRole("admin"),
+  requireAdminPermission("moderation")
+);
 
 // Paginated moderation queue (flags + semi-verified)
 router.get(

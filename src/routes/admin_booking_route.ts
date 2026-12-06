@@ -5,7 +5,11 @@ import {
   getBookingSummary,
   listBookings,
 } from "../controllers/admin_booking_controller";
-import { authenticateToken, requireRole } from "../middlewares/auth.middleware";
+import {
+  authenticateToken,
+  requireRole,
+  requireAdminPermission,
+} from "../middlewares/auth.middleware";
 import {
   validateQuery,
   validateUUID,
@@ -14,7 +18,11 @@ import {
 
 const router = Router();
 
-router.use(authenticateToken, requireRole("admin"));
+router.use(
+  authenticateToken,
+  requireRole("admin"),
+  requireAdminPermission("bookings")
+);
 
 router.get("/summary", validateQuery(schemas.adminBookingSummary), getBookingSummary);
 router.get("/", validateQuery(schemas.adminListBookings), listBookings);

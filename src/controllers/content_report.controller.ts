@@ -1,5 +1,8 @@
 import { Request, Response } from "express";
 import { ContentReportService } from "../services/content_report.service";
+import { AdminActivityService } from "../services/admin_activity.service";
+import { ContentReport } from "../models/content_report_model";
+import { User } from "../models/user_model";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -94,6 +97,49 @@ export const resolveContentReport = async (req: AuthRequest, res: Response): Pro
       req.body.action,
       req.body.adminNote
     );
+
+    try {
+      const report = await ContentReport.findByPk(req.params.id, {
+        attributes: ["id", "reportedUserId", "contentType"],
+      });
+      const reportedUser = report
+        ? await User.findByPk(report.reportedUserId, {
+            attributes: ["id", "name", "email"],
+          })
+        : null;
+      const who = reportedUser?.name || reportedUser?.email || "user";
+      const action = req.body.action as "dismiss" | "warn" | "suspend";
+      const note = req.body.adminNote
+        ? String(req.body.adminNote).slice(0, 500)
+        : null;
+
+      if (action === "suspend") {
+        await AdminActivityService.record({
+          actorId: req.userId,
+          type: "Account",
+          what: `Suspended ${who} (content report)`,
+          on: `User ${reportedUser?.email || report?.reportedUserId || ""}`.trim(),
+          note,
+          targetType: "content_report",
+          targetId: req.params.id,
+        });
+      } else {
+        await AdminActivityService.record({
+          actorId: req.userId,
+          type: "Content",
+          what:
+            action === "warn"
+              ? `Warned ${who} (content report)`
+              : `Dismissed content report on ${who}`,
+          on: `Report ${req.params.id}`,
+          note,
+          targetType: "content_report",
+          targetId: req.params.id,
+        });
+      }
+    } catch (activityError) {
+      console.error("Failed to record content report activity:", activityError);
+    }
 
     res.status(200).json({
       status: true,

@@ -4,6 +4,7 @@ import {
   BookingFilterKey,
   BookingPeriodKey,
 } from "../services/admin_booking.service";
+import { AdminActivityService } from "../services/admin_activity.service";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -137,6 +138,19 @@ export const cancelBooking = async (
 ): Promise<void> => {
   try {
     const booking = await AdminBookingService.cancelBooking(req.params.id);
+
+    const actorId = req.userId || req.user?.id;
+    if (actorId) {
+      await AdminActivityService.record({
+        actorId,
+        type: "Account",
+        what: `Cancelled booking ${req.params.id}`,
+        on: `Booking ${req.params.id}`,
+        targetType: "booking",
+        targetId: req.params.id,
+      });
+    }
+
     res.status(200).json({
       status: true,
       message: "Booking cancelled successfully",

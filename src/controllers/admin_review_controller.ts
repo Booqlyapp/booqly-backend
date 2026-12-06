@@ -1,8 +1,25 @@
 import { Request, Response } from "express";
 import { AdminReviewService } from "../services/admin_review.service";
+import { AdminActivityService } from "../services/admin_activity.service";
 
 interface AuthRequest extends Request {
   user?: any;
+  userId?: string;
+}
+
+async function recordContentActivity(
+  req: AuthRequest,
+  input: {
+    what: string;
+    on: string;
+    note?: string | null;
+    targetType: string;
+    targetId: string;
+  }
+) {
+  const actorId = req.userId || req.user?.id;
+  if (!actorId) return;
+  await AdminActivityService.record({ actorId, type: "Content", ...input });
 }
 
 export const getModerationQueue = async (
@@ -63,6 +80,17 @@ export const resolveFlag = async (
       adminNote
     );
 
+    await recordContentActivity(req, {
+      what:
+        status === "approved"
+          ? "Approved review flag"
+          : "Rejected review flag",
+      on: `Review flag ${flagId}`,
+      note: adminNote ? String(adminNote).slice(0, 500) : null,
+      targetType: "review_flag",
+      targetId: flagId,
+    });
+
     res.status(200).json({
       status: true,
       message: `Flag ${status} successfully`,
@@ -93,6 +121,13 @@ export const updateReviewByAdmin = async (
       providerResponse,
       status,
       isPublic,
+    });
+
+    await recordContentActivity(req, {
+      what: "Edited review",
+      on: `Review ${reviewId}`,
+      targetType: "review",
+      targetId: reviewId,
     });
 
     res.status(200).json({
@@ -127,6 +162,13 @@ export const reclassifyReview = async (
 
     const review = await AdminReviewService.reclassifyReview(reviewId, type);
 
+    await recordContentActivity(req, {
+      what: `Reclassified review as ${type === "verified" ? "verified" : "semi-verified"}`,
+      on: `Review ${reviewId}`,
+      targetType: "review",
+      targetId: reviewId,
+    });
+
     res.status(200).json({
       status: true,
       message: "Review reclassified successfully",
@@ -148,6 +190,13 @@ export const deleteReviewByAdmin = async (
   try {
     const { reviewId } = req.params;
     await AdminReviewService.deleteReviewByAdmin(reviewId);
+
+    await recordContentActivity(req, {
+      what: "Deleted review",
+      on: `Review ${reviewId}`,
+      targetType: "review",
+      targetId: reviewId,
+    });
 
     res.status(200).json({
       status: true,
@@ -183,6 +232,18 @@ export const updateSemiVerifiedStatus = async (
       status,
       req.user!.id
     );
+
+    await recordContentActivity(req, {
+      what:
+        status === "approved"
+          ? "Approved review"
+          : status === "rejected"
+            ? "Rejected review"
+            : "Set review to pending",
+      on: `Review ${reviewId}`,
+      targetType: "review",
+      targetId: reviewId,
+    });
 
     res.status(200).json({
       status: true,

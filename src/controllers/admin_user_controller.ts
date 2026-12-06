@@ -8,6 +8,7 @@ import { Service } from "../models/service_model";
 import { Social } from "../models/social_model";
 import { Subscription } from "../models/subscription_model";
 import { ChatService } from "../services/chat.service";
+import { AdminActivityService } from "../services/admin_activity.service";
 
 interface AuthRequest extends Request {
   user?: any;
@@ -183,7 +184,41 @@ export const updateUserByAdmin = async (req: AuthRequest, res: Response): Promis
     if (isSuspended !== undefined) updates.isSuspended = isSuspended;
     if (password) updates.password = await bcryptjs.hash(password, 12);
 
+    const wasSuspended = !!user.isSuspended;
     await user.update(updates);
+
+    const actorId = req.userId || req.user?.id;
+    if (actorId) {
+      const displayName = user.name || user.email;
+      const suspendChanged =
+        isSuspended !== undefined && !!isSuspended !== wasSuspended;
+      const otherFields = Object.keys(updates).filter(
+        (k) => k !== "isSuspended"
+      );
+      if (suspendChanged) {
+        await AdminActivityService.record({
+          actorId,
+          type: "Account",
+          what: isSuspended ? `Suspended ${displayName}` : `Unsuspended ${displayName}`,
+          on: `User ${user.email}`,
+          targetType: "user",
+          targetId: user.id,
+        });
+      }
+      if (otherFields.length > 0) {
+        await AdminActivityService.record({
+          actorId,
+          type: "Account",
+          what: "Updated user profile",
+          on: `User ${user.email}`,
+          note: `Fields: ${otherFields
+            .map((k) => (k === "password" ? "password" : k))
+            .join(", ")}`,
+          targetType: "user",
+          targetId: user.id,
+        });
+      }
+    }
 
     res.status(200).json({
       status: true,
@@ -351,6 +386,22 @@ export const messageUserByAdmin = async (
       );
     }
 
+    try {
+      const recipient = await User.findByPk(id, {
+        attributes: ["id", "name", "email"],
+      });
+      await AdminActivityService.record({
+        actorId: adminId,
+        type: "Account",
+        what: `Messaged ${recipient?.name || recipient?.email || "user"}`,
+        on: `User ${recipient?.email || id}`,
+        targetType: "user",
+        targetId: id,
+      });
+    } catch (activityError) {
+      console.error("Failed to record admin message activity:", activityError);
+    }
+
     res.status(201).json({
       status: true,
       message: "Message sent successfully",
@@ -405,7 +456,22 @@ export const deleteUserByAdmin = async (req: AuthRequest, res: Response): Promis
       return;
     }
 
+    const deletedName = user.name || user.email;
+    const deletedEmail = user.email;
     await user.destroy({ force });
+
+    const actorId = req.userId || req.user?.id;
+    if (actorId) {
+      await AdminActivityService.record({
+        actorId,
+        type: "Account",
+        what: `Deleted ${deletedName}`,
+        on: deletedEmail,
+        note: force ? "Permanent delete" : null,
+        targetType: "user",
+        targetId: id,
+      });
+    }
 
     res.status(200).json({
       status: true,

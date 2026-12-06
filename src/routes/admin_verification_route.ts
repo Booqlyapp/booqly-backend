@@ -7,7 +7,11 @@ import {
   rejectVerification,
   requestVerificationUpload,
 } from "../controllers/admin_verification_controller";
-import { authenticateToken, requireRole } from "../middlewares/auth.middleware";
+import {
+  authenticateToken,
+  requireRole,
+  requireAdminPermission,
+} from "../middlewares/auth.middleware";
 import {
   validate,
   validateQuery,
@@ -17,7 +21,11 @@ import {
 
 const router = Router();
 
-router.use(authenticateToken, requireRole("admin"));
+router.use(
+  authenticateToken,
+  requireRole("admin"),
+  requireAdminPermission("verification")
+);
 
 router.get(
   "/summary",
