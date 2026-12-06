@@ -6,6 +6,8 @@ import {
   getTopPayingClients,
   getStripeConnectStatusList,
   getRecentPayouts,
+  listFailedAndRefunded,
+  listPaymentProblems,
 } from '../controllers/admin_payment_controller';
 import { authenticateToken, requireRole } from '../middlewares/auth.middleware';
 import { validateQuery, schemas } from '../middlewares/validation.middleware';
@@ -29,6 +31,16 @@ router.get(
   '/top-clients',
   validateQuery(schemas.adminPaymentTopClients),
   getTopPayingClients
+);
+router.get(
+  '/failed',
+  validateQuery(schemas.adminPaymentFailedList),
+  listFailedAndRefunded
+);
+router.get(
+  '/problems',
+  validateQuery(schemas.adminPaymentProblems),
+  listPaymentProblems
 );
 router.get(
   '/stripe-connect-status',

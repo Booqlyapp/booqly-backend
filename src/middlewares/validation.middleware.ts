@@ -488,8 +488,11 @@ export const schemas = {
     reason: Joi.string().trim().min(1).max(500).required(),
   }),
 
-  // Admin: payment analytics date range
+  // Admin: payment analytics date range (+ optional period key)
   adminPaymentDateRange: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
     startDate: Joi.date().iso().optional(),
     endDate: Joi.date().iso().min(Joi.ref('startDate')).optional(),
   }),
@@ -503,9 +506,33 @@ export const schemas = {
 
   // Admin: top paying clients
   adminPaymentTopClients: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
     startDate: Joi.date().iso().optional(),
     endDate: Joi.date().iso().min(Joi.ref('startDate')).optional(),
     limit: Joi.number().integer().min(1).max(50).optional(),
+  }),
+
+  // Admin: failed & refunded payments list
+  adminPaymentFailedList: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+    startDate: Joi.date().iso().optional(),
+    endDate: Joi.date().iso().min(Joi.ref('startDate')).optional(),
+    page: Joi.number().integer().min(1).optional(),
+    limit: Joi.number().integer().min(1).max(100).optional(),
+  }),
+
+  // Admin: payment problems (risky clients)
+  adminPaymentProblems: Joi.object({
+    period: Joi.string()
+      .valid('this_month', 'last_7_days', 'last_30_days', 'last_month', 'this_year')
+      .optional(),
+    startDate: Joi.date().iso().optional(),
+    endDate: Joi.date().iso().min(Joi.ref('startDate')).optional(),
+    limit: Joi.number().integer().min(1).max(25).optional(),
   }),
 
   // Admin: update a user

@@ -21,16 +21,80 @@ export interface DateRange {
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   apple_pay: 'Apple Pay',
   google_pay: 'Google Pay',
-  stripe_card: 'Stripe (Card)',
+  stripe_card: 'Card (Stripe)',
   paypal: 'PayPal',
   cash: 'Cash',
   other: 'Other',
 };
 
+export type PaymentPeriodKey =
+  | 'this_month'
+  | 'last_7_days'
+  | 'last_30_days'
+  | 'last_month'
+  | 'this_year';
+
 export class AdminPaymentService {
   static readonly COMMISSION_RATE = StripeService.PLATFORM_FEE_PERCENT;
 
-  static parseDateRange(startDate?: string, endDate?: string): DateRange {
+  static resolvePeriod(periodKey: PaymentPeriodKey = 'this_month') {
+    const now = new Date();
+    const endDate = new Date(now);
+    endDate.setHours(23, 59, 59, 999);
+
+    let startDate = new Date(now);
+    let label = 'This month';
+
+    if (periodKey === 'last_7_days') {
+      startDate.setDate(startDate.getDate() - 6);
+      startDate.setHours(0, 0, 0, 0);
+      label = 'Last 7 days';
+    } else if (periodKey === 'last_30_days') {
+      startDate.setDate(startDate.getDate() - 29);
+      startDate.setHours(0, 0, 0, 0);
+      label = 'Last 30 days';
+    } else if (periodKey === 'last_month') {
+      startDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      startDate.setHours(0, 0, 0, 0);
+      endDate.setTime(
+        new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999).getTime()
+      );
+      label = 'Last month';
+    } else if (periodKey === 'this_year') {
+      startDate = new Date(now.getFullYear(), 0, 1);
+      startDate.setHours(0, 0, 0, 0);
+      label = 'This year';
+    } else {
+      startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+      startDate.setHours(0, 0, 0, 0);
+      label = 'This month';
+    }
+
+    return { periodKey, label, startDate, endDate };
+  }
+
+  static parseDateRange(
+    startDate?: string,
+    endDate?: string,
+    periodKey?: PaymentPeriodKey
+  ): DateRange & { periodKey?: PaymentPeriodKey; label?: string } {
+    if (periodKey) {
+      const period = this.resolvePeriod(periodKey);
+      const periodMs = period.endDate.getTime() - period.startDate.getTime();
+      const previousEndDate = new Date(period.startDate.getTime() - 1);
+      previousEndDate.setHours(23, 59, 59, 999);
+      const previousStartDate = new Date(previousEndDate.getTime() - periodMs);
+      previousStartDate.setHours(0, 0, 0, 0);
+      return {
+        startDate: period.startDate,
+        endDate: period.endDate,
+        previousStartDate,
+        previousEndDate,
+        periodKey: period.periodKey,
+        label: period.label,
+      };
+    }
+
     const end = endDate ? new Date(endDate) : new Date();
     end.setHours(23, 59, 59, 999);
 
@@ -71,9 +135,13 @@ export class AdminPaymentService {
 
   private static async getAppointmentPaymentStats(start: Date, end: Date) {
     const paidAmount = this.paidAmountSql('a');
+    // Cash deposits are never charged the Booqly fee.
+    const feeEligible = `a."paymentStatus" IN ('paid', 'partially_paid')
+      AND COALESCE(a."paymentMethod", 'stripe_card') <> 'cash'`;
 
     const [row] = await sequelize.query<{
       grossPayments: string;
+      cashGross: string;
       commission: string;
       successfulPayments: string;
       failedPayments: string;
@@ -81,7 +149,8 @@ export class AdminPaymentService {
     }>(
       `SELECT
         COALESCE(SUM(CASE WHEN a."paymentStatus" IN ('paid', 'partially_paid') THEN (${paidAmount})::numeric ELSE 0 END), 0) AS "grossPayments",
-        COALESCE(SUM(CASE WHEN a."paymentStatus" IN ('paid', 'partially_paid') THEN (${paidAmount})::numeric * :commissionRate ELSE 0 END), 0) AS "commission",
+        COALESCE(SUM(CASE WHEN a."paymentStatus" IN ('paid', 'partially_paid') AND a."paymentMethod" = 'cash' THEN (${paidAmount})::numeric ELSE 0 END), 0) AS "cashGross",
+        COALESCE(SUM(CASE WHEN ${feeEligible} THEN (${paidAmount})::numeric * :commissionRate ELSE 0 END), 0) AS "commission",
         COALESCE(SUM(CASE WHEN a."paymentStatus" IN ('paid', 'partially_paid') THEN 1 ELSE 0 END), 0) AS "successfulPayments",
         COALESCE(SUM(CASE WHEN a."paymentStatus" = 'failed' THEN 1 ELSE 0 END), 0) AS "failedPayments",
         COALESCE(SUM(CASE WHEN a."paymentStatus" = 'refunded' THEN a.price::numeric ELSE 0 END), 0) AS "refundedAmount"
@@ -115,6 +184,7 @@ export class AdminPaymentService {
 
     return {
       grossPayments,
+      cashGross: parseFloat(row?.cashGross || '0'),
       commission,
       successfulPayments: parseInt(row?.successfulPayments || '0', 10) + externalCount,
       failedPayments: parseInt(row?.failedPayments || '0', 10),
@@ -132,21 +202,36 @@ export class AdminPaymentService {
     };
   }
 
-  static async getSummary(startDate?: string, endDate?: string) {
-    const range = this.parseDateRange(startDate, endDate);
+  static async getSummary(
+    startDate?: string,
+    endDate?: string,
+    periodKey?: PaymentPeriodKey
+  ) {
+    const range = this.parseDateRange(startDate, endDate, periodKey);
 
-    const [current, previous] = await Promise.all([
+    const [current, previous, stripeIssues, pendingPayoutsAmount] = await Promise.all([
       this.getAppointmentPaymentStats(range.startDate, range.endDate),
       this.getAppointmentPaymentStats(range.previousStartDate, range.previousEndDate),
+      this.countStripeIssues(),
+      this.getPendingPayoutsEstimate(),
     ]);
 
     return {
+      period: range.periodKey
+        ? {
+            key: range.periodKey,
+            label: range.label || 'This month',
+            startDate: range.startDate.toISOString(),
+            endDate: range.endDate.toISOString(),
+          }
+        : null,
       dateRange: {
         startDate: range.startDate.toISOString(),
         endDate: range.endDate.toISOString(),
       },
       totalGrossPayments: this.roundMoney(current.grossPayments),
       totalGrossPaymentsChange: this.calcPercentChange(current.grossPayments, previous.grossPayments),
+      cashGross: this.roundMoney(current.cashGross),
       totalCommission: this.roundMoney(current.commission),
       totalCommissionChange: this.calcPercentChange(current.commission, previous.commission),
       commissionRate: this.COMMISSION_RATE,
@@ -159,11 +244,17 @@ export class AdminPaymentService {
       failedPaymentsChange: this.calcPercentChange(current.failedPayments, previous.failedPayments),
       refundedAmount: this.roundMoney(current.refundedAmount),
       refundedAmountChange: this.calcPercentChange(current.refundedAmount, previous.refundedAmount),
+      stripeIssues,
+      pendingPayoutsAmount: this.roundMoney(pendingPayoutsAmount),
     };
   }
 
-  static async getCommissionByCategory(startDate?: string, endDate?: string) {
-    const range = this.parseDateRange(startDate, endDate);
+  static async getCommissionByCategory(
+    startDate?: string,
+    endDate?: string,
+    periodKey?: PaymentPeriodKey
+  ) {
+    const range = this.parseDateRange(startDate, endDate, periodKey);
     const paidAmount = this.paidAmountSql('a');
 
     const rows = await sequelize.query<{
@@ -178,6 +269,7 @@ export class AdminPaymentService {
       LEFT JOIN "Categories" c ON s."categoryId" = c.id
       WHERE a."deletedAt" IS NULL
         AND a."paymentStatus" IN ('paid', 'partially_paid')
+        AND COALESCE(a."paymentMethod", 'stripe_card') <> 'cash'
         AND a."createdAt" BETWEEN :start AND :end
       GROUP BY COALESCE(c.name, s.category, 'Other')
       ORDER BY commission DESC`,
@@ -211,23 +303,34 @@ export class AdminPaymentService {
     };
   }
 
-  static async getCommissionByPaymentMethod(startDate?: string, endDate?: string) {
-    const range = this.parseDateRange(startDate, endDate);
+  static async getCommissionByPaymentMethod(
+    startDate?: string,
+    endDate?: string,
+    periodKey?: PaymentPeriodKey
+  ) {
+    const range = this.parseDateRange(startDate, endDate, periodKey);
     const paidAmount = this.paidAmountSql('a');
 
     const rows = await sequelize.query<{
       paymentMethod: string;
+      gross: string;
       commission: string;
     }>(
       `SELECT
         COALESCE(a."paymentMethod", 'stripe_card') AS "paymentMethod",
-        COALESCE(SUM((${paidAmount})::numeric * :commissionRate), 0) AS commission
+        COALESCE(SUM((${paidAmount})::numeric), 0) AS gross,
+        COALESCE(SUM(
+          CASE
+            WHEN COALESCE(a."paymentMethod", 'stripe_card') = 'cash' THEN 0
+            ELSE (${paidAmount})::numeric * :commissionRate
+          END
+        ), 0) AS commission
       FROM "Appointments" a
       WHERE a."deletedAt" IS NULL
         AND a."paymentStatus" IN ('paid', 'partially_paid')
         AND a."createdAt" BETWEEN :start AND :end
       GROUP BY COALESCE(a."paymentMethod", 'stripe_card')
-      ORDER BY commission DESC`,
+      ORDER BY gross DESC`,
       {
         replacements: {
           start: range.startDate,
@@ -241,27 +344,38 @@ export class AdminPaymentService {
     const breakdown = rows.map((row) => ({
       method: row.paymentMethod,
       label: PAYMENT_METHOD_LABELS[row.paymentMethod] || row.paymentMethod,
+      gross: this.roundMoney(parseFloat(row.gross)),
       amount: this.roundMoney(parseFloat(row.commission)),
+      isCash: row.paymentMethod === 'cash',
     }));
 
+    const totalGross = breakdown.reduce((sum, item) => sum + item.gross, 0);
     const totalCommission = breakdown.reduce((sum, item) => sum + item.amount, 0);
 
     return {
+      totalGross: this.roundMoney(totalGross),
       totalCommission: this.roundMoney(totalCommission),
       breakdown: breakdown.map((item) => ({
         method: item.method,
         label: item.label,
+        gross: item.gross,
         amount: item.amount,
+        isCash: item.isCash,
         percentage:
-          totalCommission > 0
-            ? this.roundMoney((item.amount / totalCommission) * 100)
+          totalGross > 0
+            ? this.roundMoney((item.gross / totalGross) * 100)
             : 0,
       })),
     };
   }
 
-  static async getTopClients(startDate?: string, endDate?: string, limit = 10) {
-    const range = this.parseDateRange(startDate, endDate);
+  static async getTopClients(
+    startDate?: string,
+    endDate?: string,
+    limit = 10,
+    periodKey?: PaymentPeriodKey
+  ) {
+    const range = this.parseDateRange(startDate, endDate, periodKey);
     const paidAmount = this.paidAmountSql('a');
 
     const rows = await sequelize.query<{
@@ -305,6 +419,265 @@ export class AdminPaymentService {
         totalSpent: this.roundMoney(parseFloat(row.totalSpent)),
         appointments: parseInt(row.appointments, 10),
       })),
+    };
+  }
+
+  private static async countStripeIssues(): Promise<number> {
+    try {
+      return await User.count({
+        where: {
+          role: { [Op.in]: ['solo', 'suite'] },
+          [Op.or]: [
+            { stripeConnectAccountId: null },
+            { stripeConnectChargesEnabled: false },
+            { stripeConnectPayoutsEnabled: false },
+          ],
+        },
+      });
+    } catch (error) {
+      console.error('Admin payment stripe issues count failed:', error);
+      return 0;
+    }
+  }
+
+  /** DB-only pending payout estimate (avoids N Stripe calls on summary). */
+  private static async getPendingPayoutsEstimate(): Promise<number> {
+    try {
+      const paidAmount = this.paidAmountSql('a');
+      const [row] = await sequelize.query<{ pending: string }>(
+        `SELECT COALESCE(SUM((${paidAmount})::numeric * (1 - :commissionRate)), 0) AS pending
+         FROM "Appointments" a
+         JOIN "Marketplaces" m ON a."marketplaceId" = m.id
+         JOIN "Users" u ON m."userId" = u.id
+         WHERE a."deletedAt" IS NULL
+           AND a."paymentStatus" IN ('paid', 'partially_paid')
+           AND COALESCE(a."paymentMethod", 'stripe_card') <> 'cash'
+           AND u."stripeConnectAccountId" IS NOT NULL
+           AND a."updatedAt" >= NOW() - INTERVAL '30 days'`,
+        {
+          replacements: { commissionRate: this.COMMISSION_RATE },
+          type: QueryTypes.SELECT,
+        }
+      );
+      return parseFloat(row?.pending || '0');
+    } catch (error) {
+      console.error('Admin payment pending payouts estimate failed:', error);
+      return 0;
+    }
+  }
+
+  static async listFailedAndRefunded(options: {
+    startDate?: string;
+    endDate?: string;
+    periodKey?: PaymentPeriodKey;
+    page?: number;
+    limit?: number;
+  }) {
+    const range = this.parseDateRange(
+      options.startDate,
+      options.endDate,
+      options.periodKey
+    );
+    const page = Math.max(1, options.page || 1);
+    const limit = Math.min(100, Math.max(1, options.limit || 25));
+    const offset = (page - 1) * limit;
+
+    const countRows = await sequelize.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM "Appointments" a
+       WHERE a."deletedAt" IS NULL
+         AND a."paymentStatus" IN ('failed', 'refunded')
+         AND a."createdAt" BETWEEN :start AND :end`,
+      {
+        replacements: { start: range.startDate, end: range.endDate },
+        type: QueryTypes.SELECT,
+      }
+    );
+    const totalItems = parseInt(countRows[0]?.count || '0', 10);
+
+    const rows = await sequelize.query<{
+      id: string;
+      createdAt: Date;
+      paymentStatus: string;
+      paymentMethod: string | null;
+      price: string;
+      depositAmount: string | null;
+      bookingStatus: string;
+      clientName: string | null;
+      providerName: string | null;
+      providerBusiness: string | null;
+      providerRole: string | null;
+    }>(
+      `SELECT
+         a.id,
+         a."createdAt",
+         a."paymentStatus",
+         a."paymentMethod",
+         a.price::text AS price,
+         a."depositAmount"::text AS "depositAmount",
+         a.status AS "bookingStatus",
+         cu.name AS "clientName",
+         pu.name AS "providerName",
+         pu."businessName" AS "providerBusiness",
+         pu.role AS "providerRole"
+       FROM "Appointments" a
+       LEFT JOIN "Users" cu ON a."userId" = cu.id
+       LEFT JOIN "Marketplaces" m ON a."marketplaceId" = m.id
+       LEFT JOIN "Users" pu ON m."userId" = pu.id
+       WHERE a."deletedAt" IS NULL
+         AND a."paymentStatus" IN ('failed', 'refunded')
+         AND a."createdAt" BETWEEN :start AND :end
+       ORDER BY a."createdAt" DESC
+       LIMIT :limit OFFSET :offset`,
+      {
+        replacements: {
+          start: range.startDate,
+          end: range.endDate,
+          limit,
+          offset,
+        },
+        type: QueryTypes.SELECT,
+      }
+    );
+
+    const items = rows.map((row) => {
+      const statusLabel =
+        row.paymentStatus === 'refunded' ? 'Refunded' : 'Failed';
+      const methodKey = row.paymentMethod || 'stripe_card';
+      const amount =
+        row.paymentStatus === 'refunded'
+          ? parseFloat(row.price || '0')
+          : parseFloat(row.depositAmount || row.price || '0');
+
+      let reason = 'Payment failed';
+      if (row.paymentStatus === 'refunded') {
+        if (row.bookingStatus === 'canceled') {
+          reason = 'Booking cancelled · refunded';
+        } else if (row.bookingStatus === 'no_show') {
+          reason = 'No-show · refunded';
+        } else {
+          reason = 'Refunded';
+        }
+      }
+
+      const provider =
+        (row.providerRole === 'suite' && row.providerBusiness) ||
+        row.providerName ||
+        row.providerBusiness ||
+        'Unknown provider';
+
+      return {
+        id: row.id,
+        when: row.createdAt,
+        whenLabel: new Date(row.createdAt).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+        client: row.clientName || 'Unknown',
+        provider,
+        method: PAYMENT_METHOD_LABELS[methodKey] || methodKey,
+        reason,
+        amount: this.roundMoney(amount),
+        status: statusLabel,
+        paymentStatus: row.paymentStatus,
+      };
+    });
+
+    return {
+      period: range.periodKey
+        ? {
+            key: range.periodKey,
+            label: range.label || 'This month',
+            startDate: range.startDate.toISOString(),
+            endDate: range.endDate.toISOString(),
+          }
+        : null,
+      items,
+      pagination: {
+        currentPage: page,
+        totalPages: Math.max(1, Math.ceil(totalItems / limit)),
+        totalItems,
+        itemsPerPage: limit,
+      },
+    };
+  }
+
+  static async listPaymentProblems(options: {
+    startDate?: string;
+    endDate?: string;
+    periodKey?: PaymentPeriodKey;
+    limit?: number;
+  }) {
+    const range = this.parseDateRange(
+      options.startDate,
+      options.endDate,
+      options.periodKey
+    );
+    const limit = Math.min(25, Math.max(1, options.limit || 10));
+
+    const rows = await sequelize.query<{
+      userId: string;
+      name: string;
+      failedCount: string;
+      lastMethod: string | null;
+      lastFailedAt: Date;
+    }>(
+      `SELECT
+         u.id AS "userId",
+         u.name,
+         COUNT(*)::text AS "failedCount",
+         (
+           SELECT a2."paymentMethod"
+           FROM "Appointments" a2
+           WHERE a2."userId" = u.id
+             AND a2."deletedAt" IS NULL
+             AND a2."paymentStatus" = 'failed'
+           ORDER BY a2."createdAt" DESC
+           LIMIT 1
+         ) AS "lastMethod",
+         MAX(a."createdAt") AS "lastFailedAt"
+       FROM "Appointments" a
+       JOIN "Users" u ON a."userId" = u.id
+       WHERE a."deletedAt" IS NULL
+         AND u."deletedAt" IS NULL
+         AND u.role = 'client'
+         AND a."paymentStatus" = 'failed'
+         AND a."createdAt" BETWEEN :start AND :end
+       GROUP BY u.id, u.name
+       HAVING COUNT(*) >= 1
+       ORDER BY COUNT(*) DESC, MAX(a."createdAt") DESC
+       LIMIT :limit`,
+      {
+        replacements: {
+          start: range.startDate,
+          end: range.endDate,
+          limit,
+        },
+        type: QueryTypes.SELECT,
+      }
+    );
+
+    return {
+      clients: rows.map((row) => {
+        const failedCount = parseInt(row.failedCount, 10) || 0;
+        const method =
+          PAYMENT_METHOD_LABELS[row.lastMethod || ''] ||
+          row.lastMethod ||
+          'card';
+        return {
+          id: row.userId,
+          name: row.name,
+          failedCount,
+          what:
+            failedCount === 1
+              ? '1 failed payment'
+              : `${failedCount} failed payments`,
+          note: `${method} payment failed`,
+          lastFailedAt: row.lastFailedAt,
+        };
+      }),
     };
   }
 
@@ -392,10 +765,24 @@ export class AdminPaymentService {
 
     const providers = await User.findAll({
       where: {
-        stripeConnectAccountId: { [Op.ne]: null },
+        role: { [Op.in]: ['solo', 'suite'] },
       },
-      attributes: ['id', 'name', 'businessName', 'profilePic', 'stripeConnectAccountId'],
+      attributes: [
+        'id',
+        'name',
+        'businessName',
+        'profilePic',
+        'role',
+        'isTeamMember',
+        'stripeConnectAccountId',
+        'stripeConnectChargesEnabled',
+        'stripeConnectPayoutsEnabled',
+        'stripeConnectDetailsSubmitted',
+        'updatedAt',
+      ],
     });
+
+    const connected = providers.filter((p) => !!p.stripeConnectAccountId);
 
     if (providers.length === 0) {
       return {
@@ -410,20 +797,46 @@ export class AdminPaymentService {
     }
 
     const accountMap = new Map(
-      providers.map((p) => [p.stripeConnectAccountId!, p])
+      connected.map((p) => [p.stripeConnectAccountId!, p])
     );
+
+    const stripeLabelFor = (provider: User): string => {
+      const connectedOk =
+        !!provider.stripeConnectAccountId &&
+        provider.stripeConnectChargesEnabled &&
+        provider.stripeConnectPayoutsEnabled;
+      if (connectedOk) return 'Connected';
+      if (provider.stripeConnectAccountId) return 'Needs update';
+      return 'Not connected';
+    };
+
+    const roleTypeFor = (provider: User): string => {
+      if (provider.role === 'suite') {
+        return provider.isTeamMember ? 'Team member' : 'Suite owner';
+      }
+      if (provider.role === 'solo') return 'Solo pro';
+      return 'Provider';
+    };
 
     const allPayouts: Array<{
       id: string;
-      provider: { id: string; name: string | null; profilePic: string | null };
+      provider: {
+        id: string;
+        name: string | null;
+        profilePic: string | null;
+        type: string;
+      };
       amount: number;
-      status: 'paid' | 'pending';
+      status: 'paid' | 'pending' | 'on_hold';
+      statusLabel: string;
+      stripe: string;
       date: Date;
+      whenLabel: string;
       currency: string;
     }> = [];
 
     await Promise.all(
-      providers.map(async (provider) => {
+      connected.map(async (provider) => {
         try {
           const payouts = await stripe.payouts.list(
             { limit: 10 },
@@ -431,16 +844,26 @@ export class AdminPaymentService {
           );
 
           for (const payout of payouts.data) {
+            const date = new Date(payout.created * 1000);
+            const status: 'paid' | 'pending' =
+              payout.status === 'paid' ? 'paid' : 'pending';
             allPayouts.push({
               id: payout.id,
               provider: {
                 id: provider.id,
                 name: provider.name || provider.businessName,
                 profilePic: provider.profilePic,
+                type: roleTypeFor(provider),
               },
               amount: this.roundMoney(payout.amount / 100),
-              status: payout.status === 'paid' ? 'paid' : 'pending',
-              date: new Date(payout.created * 1000),
+              status,
+              statusLabel: status === 'paid' ? 'Paid' : 'Pending',
+              stripe: stripeLabelFor(provider),
+              date,
+              whenLabel: date.toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+              }),
               currency: payout.currency.toUpperCase(),
             });
           }
@@ -454,7 +877,7 @@ export class AdminPaymentService {
     );
 
     // Fallback: derive pending provider earnings when Stripe returns no payouts
-    if (allPayouts.length === 0) {
+    if (allPayouts.length === 0 && accountMap.size > 0) {
       const derived = await this.getDerivedProviderPayouts(accountMap);
       allPayouts.push(...derived);
     }
@@ -514,6 +937,19 @@ export class AdminPaymentService {
           ? Number(appt.depositAmount ?? appt.price)
           : Number(appt.price);
       const net = gross * (1 - this.COMMISSION_RATE);
+      const date = appt.updatedAt;
+      const role =
+        provider?.role === 'suite'
+          ? provider.isTeamMember
+            ? 'Team member'
+            : 'Suite owner'
+          : provider?.role === 'solo'
+            ? 'Solo pro'
+            : 'Provider';
+      const stripeConnected =
+        !!provider?.stripeConnectAccountId &&
+        provider.stripeConnectChargesEnabled &&
+        provider.stripeConnectPayoutsEnabled;
 
       return {
         id: `derived_${appt.id}`,
@@ -521,10 +957,21 @@ export class AdminPaymentService {
           id: provider?.id || providerId || '',
           name: provider?.name || provider?.businessName || null,
           profilePic: provider?.profilePic || null,
+          type: role,
         },
         amount: this.roundMoney(net),
         status: 'pending' as const,
-        date: appt.updatedAt,
+        statusLabel: 'Pending',
+        stripe: stripeConnected
+          ? 'Connected'
+          : provider?.stripeConnectAccountId
+            ? 'Needs update'
+            : 'Not connected',
+        date,
+        whenLabel: new Date(date).toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+        }),
         currency: 'USD',
       };
     });

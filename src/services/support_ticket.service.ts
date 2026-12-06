@@ -119,6 +119,11 @@ export class SupportTicketService {
       this.getAverageResponseHours(prev7Start, last7Start),
     ]);
 
+    const [avgResolveHours, avgResolveHoursPrev] = await Promise.all([
+      this.getAverageResolveHours(last7Start, now),
+      this.getAverageResolveHours(prev7Start, last7Start),
+    ]);
+
     return {
       totalTickets: {
         count: total,
@@ -136,9 +141,20 @@ export class SupportTicketService {
         count: resolved,
         percentChange: this.percentChange(resolvedLast7, resolvedPrev7),
       },
+      resolvedThisWeek: {
+        count: resolvedLast7,
+        percentChange: this.percentChange(resolvedLast7, resolvedPrev7),
+      },
       avgResponseTime: {
         hours: avgResponseHours,
         percentChange: this.percentChange(avgResponseHours, avgResponseHoursPrev),
+      },
+      avgResolveTime: {
+        hours: avgResolveHours,
+        percentChange: this.percentChange(
+          avgResolveHours ?? 0,
+          avgResolveHoursPrev ?? 0
+        ),
       },
       period: "last_7_days",
     };
@@ -416,6 +432,26 @@ export class SupportTicketService {
     );
 
     const value = parseFloat(row?.avgHours || "0");
+    return Math.round(value * 10) / 10;
+  }
+
+  private static async getAverageResolveHours(start: Date, end: Date): Promise<number | null> {
+    const [row] = await sequelize.query<{ avgHours: string | null }>(
+      `SELECT AVG(
+         EXTRACT(EPOCH FROM ("resolvedAt" - "createdAt")) / 3600.0
+       ) AS "avgHours"
+       FROM "SupportTickets"
+       WHERE "resolvedAt" IS NOT NULL
+         AND "resolvedAt" BETWEEN :start AND :end`,
+      {
+        replacements: { start, end },
+        type: QueryTypes.SELECT,
+      }
+    );
+
+    if (row?.avgHours == null) return null;
+    const value = parseFloat(row.avgHours);
+    if (!Number.isFinite(value)) return null;
     return Math.round(value * 10) / 10;
   }
 
