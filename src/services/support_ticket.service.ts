@@ -8,6 +8,7 @@ import {
 } from "../models/support_ticket_model";
 import { SupportTicketMessage } from "../models/support_ticket_message_model";
 import { User } from "../models/user_model";
+import { ContactService } from "./contact.service";
 
 const USER_ATTRS = ["id", "name", "email", "role", "profilePic", "businessName", "isTeamMember"];
 
@@ -384,9 +385,93 @@ export class SupportTicketService {
       await ticket.update(updates);
     }
 
+    // Admin public replies email the ticket owner. User email replies come
+    // back via the Brevo inbound webhook into this same ticket thread.
+    if (input.isAdmin && !input.isInternal) {
+      try {
+        const ticketUser = await User.findByPk(ticket.userId, {
+          attributes: ["id", "name", "email", "businessName"],
+        });
+        if (ticketUser?.email) {
+          await ContactService.sendSupportReplyToUser({
+            toEmail: ticketUser.email,
+            toName:
+              ticketUser.name ||
+              ticketUser.businessName ||
+              ticketUser.email,
+            ticketNumber: ticket.ticketNumber,
+            subject: ticket.subject,
+            message: input.message.trim(),
+            adminName:
+              sender?.name ||
+              sender?.businessName ||
+              "Booqly Support",
+          });
+        }
+      } catch (emailError) {
+        console.error(
+          "Failed to email support reply to user:",
+          emailError
+        );
+      }
+    }
+
     return this.getById(ticket.id, {
       includeInternal: !!input.isAdmin,
       requesterId: input.senderId,
+    });
+  }
+
+  /**
+   * Attach an inbound email reply to a support ticket (not in-app chat).
+   */
+  static async addMessageFromInboundEmail(input: {
+    ticketNumber: string;
+    fromEmail: string;
+    message: string;
+  }) {
+    const ticketNumber = String(input.ticketNumber || "")
+      .trim()
+      .toUpperCase();
+    const fromEmail = String(input.fromEmail || "")
+      .trim()
+      .toLowerCase();
+    const body = String(input.message || "").trim();
+
+    if (!ticketNumber || !fromEmail || !body) {
+      throw new Error("Missing ticket number, sender email, or message");
+    }
+
+    const ticket = await SupportTicket.findOne({
+      where: { ticketNumber },
+    });
+    if (!ticket) {
+      throw new Error("Support ticket not found");
+    }
+
+    const ticketUser = await User.findByPk(ticket.userId, {
+      attributes: ["id", "email"],
+    });
+    if (!ticketUser?.email) {
+      throw new Error("Ticket user not found");
+    }
+
+    if (ticketUser.email.trim().toLowerCase() !== fromEmail) {
+      throw new Error("Sender email does not match ticket owner");
+    }
+
+    if (ticket.status === "closed") {
+      await ticket.update({ status: "in_progress", closedAt: null });
+    } else if (ticket.status === "resolved") {
+      await ticket.update({ status: "in_progress", resolvedAt: null });
+    }
+
+    return this.addMessage({
+      ticketId: ticket.id,
+      senderId: ticketUser.id,
+      message: body,
+      isInternal: false,
+      isAdmin: false,
     });
   }
 
