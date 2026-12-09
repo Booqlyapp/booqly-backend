@@ -9,6 +9,32 @@ interface AuthenticatedSocket extends Socket {
   user?: User;
 }
 
+function resolveSocketCorsOrigins(): string[] {
+  const fromEnv = [
+    process.env.SOCKET_IO_CORS_ORIGIN,
+    process.env.CORS_ORIGINS,
+    process.env.CLIENT_URL,
+    process.env.ADMIN_APP_URL,
+  ]
+    .filter(Boolean)
+    .flatMap((value) => String(value).split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  const defaults = [
+    'http://localhost:3000',
+    'http://localhost:3001',
+    'https://booqlyapp.com',
+    'https://www.booqlyapp.com',
+    'https://admin.booqlyapp.com',
+    'https://admin.booqly.app',
+    'https://booqly.app',
+    'https://www.booqly.app',
+  ];
+
+  return [...new Set([...fromEnv, ...defaults])];
+}
+
 export class SocketService {
   private io: SocketIOServer;
   private connectedUsers: Map<string, string> = new Map(); // userId -> socketId
@@ -16,7 +42,7 @@ export class SocketService {
   constructor(server: HTTPServer) {
     this.io = new SocketIOServer(server, {
       cors: {
-        origin: process.env.CLIENT_URL || "http://localhost:3000",
+        origin: resolveSocketCorsOrigins(),
         methods: ["GET", "POST"],
         credentials: true,
       },
@@ -64,10 +90,25 @@ export class SocketService {
         socket.join(`user:${socket.userId}`);
       }
 
+      // Admin clients (Support UI) receive ticket push updates on this room.
+      if (socket.user?.role === 'admin') {
+        socket.join('admins');
+      }
+
       // Handle joining conversation rooms
       socket.on('join_conversation', (conversationId: string) => {
         socket.join(`conversation:${conversationId}`);
         console.log(`User ${socket.userId} joined conversation ${conversationId}`);
+      });
+
+      socket.on('join_support_ticket', (ticketId: string) => {
+        if (!ticketId || socket.user?.role !== 'admin') return;
+        socket.join(`support_ticket:${ticketId}`);
+      });
+
+      socket.on('leave_support_ticket', (ticketId: string) => {
+        if (!ticketId) return;
+        socket.leave(`support_ticket:${ticketId}`);
       });
 
       // Handle leaving conversation rooms
@@ -207,6 +248,16 @@ export class SocketService {
     if (recipientId) {
       this.sendMessageToUser(recipientId, message);
     }
+  }
+
+  /**
+   * Push support ticket changes to connected admin clients (email inbound + replies).
+   */
+  public emitSupportTicketUpdated(ticket: any) {
+    if (!ticket?.id) return;
+    const payload = { ticket };
+    this.io.to('admins').emit('support_ticket_updated', payload);
+    this.io.to(`support_ticket:${ticket.id}`).emit('support_ticket_updated', payload);
   }
 
   /**

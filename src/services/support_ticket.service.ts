@@ -416,10 +416,25 @@ export class SupportTicketService {
       }
     }
 
-    return this.getById(ticket.id, {
+    const fullTicket = await this.getById(ticket.id, {
       includeInternal: !!input.isAdmin,
       requesterId: input.senderId,
     });
+
+    try {
+      const socketService = (global as any).socketService;
+      if (socketService?.emitSupportTicketUpdated) {
+        // Always include internal messages for admin clients listening on this event.
+        const adminTicket = input.isAdmin
+          ? fullTicket
+          : await this.getById(ticket.id, { includeInternal: true });
+        socketService.emitSupportTicketUpdated(adminTicket);
+      }
+    } catch (socketError) {
+      console.error("Failed to emit support_ticket_updated:", socketError);
+    }
+
+    return fullTicket;
   }
 
   /**
