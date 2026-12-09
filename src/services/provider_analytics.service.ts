@@ -695,6 +695,386 @@ export class ProviderAnalyticsService {
   }
 
   /**
+   * Tips analytics detail (provider + suite). Tips counted by tipPaidAt day.
+   * period: week | month | year
+   */
+  static async getTipsAnalytics(
+    marketplaceId: string,
+    options?: {
+      period?: "week" | "month" | "year";
+      assignedTeamMemberId?: string | null;
+    }
+  ): Promise<{
+    period: "week" | "month" | "year";
+    periodLabel: string;
+    previousPeriodLabel: string;
+    tipsEarned: number;
+    tipsChangePercent: number | null;
+    averageTip: number;
+    tipRatePct: number;
+    tippedBookings: number;
+    eligibleBookings: number;
+    ofEarningsPct: number;
+    overTime: Array<{ label: string; amount: number }>;
+    byService: Array<{
+      serviceId: string | null;
+      name: string;
+      tipsTotal: number;
+      tipCount: number;
+      avgTip: number;
+    }>;
+    byClient: Array<{
+      clientId: string | null;
+      name: string;
+      tipsTotal: number;
+      tipCount: number;
+      avgTip: number;
+    }>;
+    latest: Array<{
+      appointmentId: string;
+      clientName: string;
+      clientInitials: string;
+      serviceName: string;
+      tipAmount: number;
+      tipPaidAt: string;
+      whenLabel: string;
+      rating: number | null;
+    }>;
+  }> {
+    const period = options?.period || "month";
+    const now = new Date();
+    let startDate: Date;
+    let endDate: Date;
+    let prevStart: Date;
+    let prevEnd: Date;
+    let periodLabel: string;
+    let previousPeriodLabel: string;
+
+    if (period === "week") {
+      const range = resolveAnalyticsDateRange({ period: "week", now });
+      startDate = range.startDate;
+      endDate = range.endDate;
+      const prev = previousPeriodRange(range);
+      prevStart = prev.startDate;
+      prevEnd = prev.endDate;
+      periodLabel = `${startDate.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+      })} – ${endDate.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })}`;
+      previousPeriodLabel = "prior week";
+    } else if (period === "year") {
+      startDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+      endDate = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
+      prevStart = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0, 0);
+      prevEnd = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59, 999);
+      periodLabel = String(now.getFullYear());
+      previousPeriodLabel = String(now.getFullYear() - 1);
+    } else {
+      const range = resolveAnalyticsDateRange({ period: "month", now });
+      startDate = range.startDate;
+      endDate = range.endDate;
+      prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+      prevEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+      periodLabel = now.toLocaleString("en-US", {
+        month: "long",
+        year: "numeric",
+      });
+      previousPeriodLabel = prevStart.toLocaleString("en-US", { month: "long" });
+    }
+
+    const memberWhere: Record<string, unknown> = {};
+    if (options?.assignedTeamMemberId === "owner") {
+      memberWhere.assignedTeamMemberId = null;
+    } else if (options?.assignedTeamMemberId) {
+      memberWhere.assignedTeamMemberId = options.assignedTeamMemberId;
+    }
+
+    const [completedRows, tippedRows, prevTippedRows] = await Promise.all([
+      Appointment.findAll({
+        where: {
+          marketplaceId,
+          status: COMPLETED,
+          dateTime: { [Op.between]: [startDate, endDate] },
+          ...memberWhere,
+        },
+        attributes: ["id", "price", "tipAmount", "tipPaidAt", "serviceId", "userId"],
+        raw: true,
+      }),
+      Appointment.findAll({
+        where: {
+          marketplaceId,
+          tipPaidAt: { [Op.between]: [startDate, endDate] },
+          tipAmount: { [Op.gt]: 0 },
+          ...memberWhere,
+        },
+        include: [
+          { model: User, as: "user", attributes: ["id", "name"], required: false },
+          { model: Review, as: "review", attributes: ["rating"], required: false },
+        ],
+        order: [["tipPaidAt", "DESC"]],
+      }),
+      Appointment.findAll({
+        where: {
+          marketplaceId,
+          tipPaidAt: { [Op.between]: [prevStart, prevEnd] },
+          tipAmount: { [Op.gt]: 0 },
+          ...memberWhere,
+        },
+        attributes: ["tipAmount"],
+        raw: true,
+      }),
+    ]);
+
+    const tipOf = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+
+    const tipsEarned = tippedRows.reduce((s, a) => s + tipOf(a.tipAmount), 0);
+    const prevTips = prevTippedRows.reduce(
+      (s, a) => s + tipOf((a as any).tipAmount),
+      0
+    );
+    // Only compare when the previous period actually had tips (no fake +100%).
+    const tipsChangePercent =
+      prevTips === 0
+        ? null
+        : Math.round(((tipsEarned - prevTips) / prevTips) * 1000) / 10;
+
+    const tippedBookings = tippedRows.length;
+    const eligibleBookings = completedRows.length;
+    const tipRatePct =
+      eligibleBookings > 0
+        ? Math.round((tippedBookings / eligibleBookings) * 100)
+        : 0;
+    const averageTip =
+      tippedBookings > 0
+        ? Math.round((tipsEarned / tippedBookings) * 100) / 100
+        : 0;
+    const serviceRevenue = completedRows.reduce(
+      (s, a) => s + Number((a as any).price || 0),
+      0
+    );
+    const ofEarningsPct =
+      serviceRevenue > 0
+        ? Math.round((tipsEarned / serviceRevenue) * 100)
+        : 0;
+
+    // Over-time buckets
+    const overTime: Array<{ label: string; amount: number }> = [];
+    if (period === "week") {
+      for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+        const dayStart = new Date(d);
+        dayStart.setHours(0, 0, 0, 0);
+        const dayEnd = new Date(d);
+        dayEnd.setHours(23, 59, 59, 999);
+        const amount = tippedRows
+          .filter((a) => {
+            const t = a.tipPaidAt ? new Date(a.tipPaidAt) : null;
+            return t && t >= dayStart && t <= dayEnd;
+          })
+          .reduce((s, a) => s + tipOf(a.tipAmount), 0);
+        overTime.push({
+          label: dayStart.toLocaleString("en-US", { weekday: "short" }),
+          amount: Math.round(amount * 100) / 100,
+        });
+      }
+    } else if (period === "year") {
+      for (let m = 0; m < 12; m++) {
+        const mStart = new Date(now.getFullYear(), m, 1, 0, 0, 0, 0);
+        const mEnd = new Date(now.getFullYear(), m + 1, 0, 23, 59, 59, 999);
+        const amount = tippedRows
+          .filter((a) => {
+            const t = a.tipPaidAt ? new Date(a.tipPaidAt) : null;
+            return t && t >= mStart && t <= mEnd;
+          })
+          .reduce((s, a) => s + tipOf(a.tipAmount), 0);
+        overTime.push({
+          label: mStart.toLocaleString("en-US", { month: "short" }),
+          amount: Math.round(amount * 100) / 100,
+        });
+      }
+    } else {
+      // Month → week buckets (labels match Tips UI: "Nov 1-7", "8-14", …)
+      let cursor = new Date(startDate);
+      let weekIndex = 0;
+      const monthShort = startDate.toLocaleString("en-US", { month: "short" });
+      while (cursor <= endDate) {
+        const bucketStart = new Date(cursor);
+        const bucketEnd = new Date(cursor);
+        bucketEnd.setDate(bucketEnd.getDate() + 6);
+        if (bucketEnd > endDate) bucketEnd.setTime(endDate.getTime());
+        bucketEnd.setHours(23, 59, 59, 999);
+        const amount = tippedRows
+          .filter((a) => {
+            const t = a.tipPaidAt ? new Date(a.tipPaidAt) : null;
+            return t && t >= bucketStart && t <= bucketEnd;
+          })
+          .reduce((s, a) => s + tipOf(a.tipAmount), 0);
+        const startDay = bucketStart.getDate();
+        const endDay = bucketEnd.getDate();
+        const label =
+          weekIndex === 0
+            ? startDay === endDay
+              ? `${monthShort} ${startDay}`
+              : `${monthShort} ${startDay}-${endDay}`
+            : startDay === endDay
+              ? `${startDay}`
+              : `${startDay}-${endDay}`;
+        overTime.push({
+          label,
+          amount: Math.round(amount * 100) / 100,
+        });
+        weekIndex += 1;
+        cursor = new Date(bucketEnd);
+        cursor.setDate(cursor.getDate() + 1);
+        cursor.setHours(0, 0, 0, 0);
+      }
+    }
+
+    const serviceIds = Array.from(
+      new Set(
+        tippedRows
+          .map((a) => a.serviceId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const services =
+      serviceIds.length > 0
+        ? ((await Service.findAll({
+            where: { id: { [Op.in]: serviceIds } },
+            attributes: ["id", "name"],
+            raw: true,
+          })) as any[])
+        : [];
+    const serviceMap = new Map(services.map((s) => [s.id, s.name as string]));
+
+    const byServiceMap = new Map<
+      string,
+      { serviceId: string | null; name: string; tipsTotal: number; tipCount: number }
+    >();
+    for (const row of tippedRows) {
+      const sid = row.serviceId || "unknown";
+      const prev = byServiceMap.get(sid) || {
+        serviceId: row.serviceId || null,
+        name: row.serviceId
+          ? serviceMap.get(row.serviceId) || "Service"
+          : "Service",
+        tipsTotal: 0,
+        tipCount: 0,
+      };
+      prev.tipsTotal += tipOf(row.tipAmount);
+      prev.tipCount += 1;
+      byServiceMap.set(sid, prev);
+    }
+    const byService = Array.from(byServiceMap.values())
+      .map((s) => ({
+        ...s,
+        tipsTotal: Math.round(s.tipsTotal * 100) / 100,
+        avgTip:
+          s.tipCount > 0
+            ? Math.round((s.tipsTotal / s.tipCount) * 100) / 100
+            : 0,
+      }))
+      .sort((a, b) => b.tipsTotal - a.tipsTotal);
+
+    const byClientMap = new Map<
+      string,
+      { clientId: string | null; name: string; tipsTotal: number; tipCount: number }
+    >();
+    for (const row of tippedRows) {
+      const cid = row.userId || "unknown";
+      const name = (row as any).user?.name || "Client";
+      const prev = byClientMap.get(cid) || {
+        clientId: row.userId || null,
+        name,
+        tipsTotal: 0,
+        tipCount: 0,
+      };
+      prev.tipsTotal += tipOf(row.tipAmount);
+      prev.tipCount += 1;
+      byClientMap.set(cid, prev);
+    }
+    const byClient = Array.from(byClientMap.values())
+      .map((c) => ({
+        ...c,
+        tipsTotal: Math.round(c.tipsTotal * 100) / 100,
+        avgTip:
+          c.tipCount > 0
+            ? Math.round((c.tipsTotal / c.tipCount) * 100) / 100
+            : 0,
+      }))
+      .sort((a, b) => b.tipsTotal - a.tipsTotal);
+
+    const todayStart = new Date(now);
+    todayStart.setHours(0, 0, 0, 0);
+    const yesterdayStart = new Date(todayStart);
+    yesterdayStart.setDate(yesterdayStart.getDate() - 1);
+
+    const latest = tippedRows.slice(0, 20).map((row) => {
+      const name = (row as any).user?.name || "Client";
+      const parts = String(name).trim().split(/\s+/).filter(Boolean);
+      const initials =
+        parts.length >= 2
+          ? `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase()
+          : (parts[0] || "C").slice(0, 2).toUpperCase();
+      const paidAt = row.tipPaidAt ? new Date(row.tipPaidAt) : null;
+      let whenLabel = "";
+      if (paidAt) {
+        const time = paidAt.toLocaleString("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+        });
+        if (paidAt >= todayStart) whenLabel = `Today, ${time}`;
+        else if (paidAt >= yesterdayStart) whenLabel = `Yesterday, ${time}`;
+        else
+          whenLabel = paidAt.toLocaleString("en-US", {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          });
+      }
+      const serviceName = row.serviceId
+        ? serviceMap.get(row.serviceId) || "Service"
+        : "Service";
+      return {
+        appointmentId: row.id,
+        clientName: name,
+        clientInitials: initials,
+        serviceName,
+        tipAmount: tipOf(row.tipAmount),
+        tipPaidAt: paidAt ? paidAt.toISOString() : "",
+        whenLabel,
+        rating: (row as any).review?.rating != null
+          ? Number((row as any).review.rating)
+          : null,
+      };
+    });
+
+    return {
+      period,
+      periodLabel,
+      previousPeriodLabel,
+      tipsEarned: Math.round(tipsEarned * 100) / 100,
+      tipsChangePercent,
+      averageTip,
+      tipRatePct,
+      tippedBookings,
+      eligibleBookings,
+      ofEarningsPct,
+      overTime,
+      byService,
+      byClient,
+      latest,
+    };
+  }
+
+  /**
    * Basic earnings detail: completed appointments only.
    * Week is Monday–Sunday. Does not return booking-analytics metrics.
    */

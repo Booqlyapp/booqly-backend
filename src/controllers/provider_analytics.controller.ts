@@ -414,6 +414,72 @@ export const getEarningsSummary = async (
   }
 };
 
+export const getTipsAnalytics = async (
+  req: AuthRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.userId) {
+      res.status(401).json({ status: false, message: "Authentication required" });
+      return;
+    }
+
+    const { marketplaceId } = req.params;
+    const marketplace = await resolveMarketplaceAccess(req, marketplaceId);
+    if (!marketplace) {
+      res.status(404).json({
+        status: false,
+        message: "We couldn't find this business.",
+      });
+      return;
+    }
+
+    let assignedTeamMemberId: string | null | undefined;
+    if (req.user?.isTeamMember) {
+      const permissions = await getTeamMemberPermissionsForUser(req.user);
+      const scope = getEarningsScope(permissions);
+      if (scope === "none") {
+        res.status(403).json({
+          status: false,
+          message: "You don't have access to tips yet.",
+        });
+        return;
+      }
+      if (scope === "limited") {
+        assignedTeamMemberId = req.userId;
+      }
+    } else if (
+      typeof req.query.teamMemberId === "string" &&
+      req.query.teamMemberId.trim()
+    ) {
+      assignedTeamMemberId = req.query.teamMemberId.trim();
+    }
+
+    const rawPeriod = String(req.query.period || "month").toLowerCase();
+    const period =
+      rawPeriod === "week" || rawPeriod === "year" || rawPeriod === "month"
+        ? rawPeriod
+        : "month";
+
+    const data = await ProviderAnalyticsService.getTipsAnalytics(marketplaceId, {
+      period,
+      assignedTeamMemberId,
+    });
+
+    res.status(200).json({
+      status: true,
+      message: "Tips analytics retrieved successfully",
+      data,
+    });
+  } catch (error) {
+    console.error("Error fetching tips analytics:", error);
+    res.status(500).json({
+      status: false,
+      message: "We couldn't load tips right now. Please try again.",
+    });
+  }
+};
+
 export const getBasicEarningsDetail = async (
   req: AuthRequest,
   res: Response

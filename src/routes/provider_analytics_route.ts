@@ -4,6 +4,7 @@ import {
   getAnalyticsOverview,
   getEarningsSummary,
   getBasicEarningsDetail,
+  getTipsAnalytics,
   getProClients,
   getServiceInsight,
   checkAnalyticsAccess,
@@ -79,6 +80,13 @@ router.get(
   authenticateToken,
   requireRole(["solo", "suite"]),
   getBasicEarningsDetail
+);
+
+router.get(
+  "/:marketplaceId/tips",
+  authenticateToken,
+  requireRole(["solo", "suite"]),
+  getTipsAnalytics
 );
 
 router.get(
