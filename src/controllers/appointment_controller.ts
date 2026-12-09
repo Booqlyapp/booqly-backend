@@ -1061,6 +1061,216 @@ export const createAppointmentPaymentIntent = async (
   }
 };
 
+/**
+ * Create a Stripe PaymentIntent for a post-review tip.
+ * Custom amounts have no upper limit (min $1). Same Connect split as deposits.
+ */
+export const createAppointmentTipPaymentIntent = async (
+  req: any,
+  res: Response
+): Promise<Response> => {
+  try {
+    const userId = req.user.id;
+    const { appointmentId } = req.params;
+    const rawAmount = Number(req.body?.amount);
+
+    if (!Number.isFinite(rawAmount) || rawAmount < 1) {
+      return res.status(400).json({
+        status: false,
+        message: "Enter an amount of at least $1.00.",
+      });
+    }
+
+    // Cap only at DECIMAL(10,2) / Stripe practical max — not service price.
+    if (rawAmount > 99999999.99) {
+      return res.status(400).json({
+        status: false,
+        message: "Tip amount is too large.",
+      });
+    }
+
+    const amount = Math.round(rawAmount * 100) / 100;
+
+    const appointment = await Appointment.findOne({
+      where: { id: appointmentId, userId },
+    });
+    if (!appointment) {
+      return res.status(404).json({
+        status: false,
+        message: "Appointment not found.",
+      });
+    }
+
+    if (appointment.status !== "availed") {
+      return res.status(400).json({
+        status: false,
+        message: "Tips are only available after the appointment is completed.",
+      });
+    }
+
+    if (appointment.tipPaidAt || Number(appointment.tipAmount) > 0) {
+      return res.status(400).json({
+        status: false,
+        message: "A tip has already been paid for this appointment.",
+      });
+    }
+
+    const marketplace = await Marketplace.findByPk(appointment.marketplaceId);
+    if (!marketplace) {
+      return res.status(404).json({
+        status: false,
+        message: "Marketplace not found.",
+      });
+    }
+
+    const provider = await User.findOne({
+      where: { id: marketplace.userId as string },
+    });
+    if (!provider?.stripeConnectAccountId || !provider.stripeConnectChargesEnabled) {
+      return res.status(400).json({
+        status: false,
+        message:
+          "This provider hasn't finished payment setup yet. Please try again later.",
+      });
+    }
+
+    const client = await User.findByPk(userId);
+    if (!client) {
+      return res.status(404).json({
+        status: false,
+        message: "User not found.",
+      });
+    }
+
+    const customerId = await StripeService.getOrCreateValidCustomer(client);
+    const applicationFeeAmount = Math.round(
+      amount * 100 * StripeService.PLATFORM_FEE_PERCENT
+    );
+
+    const paymentIntent = await StripeService.createPaymentIntent(
+      amount,
+      "usd",
+      customerId,
+      {
+        appointmentId: appointment.id,
+        marketplaceId: appointment.marketplaceId,
+        paymentType: "tip",
+        tipAmount: String(amount),
+      },
+      {
+        accountId: provider.stripeConnectAccountId,
+        applicationFeeAmount,
+      }
+    );
+
+    const cardPreview = await StripeService.getCustomerCardPreview(customerId);
+
+    return res.status(200).json({
+      status: true,
+      message: "Tip payment intent created successfully.",
+      data: {
+        clientSecret: paymentIntent.client_secret,
+        paymentIntentId: paymentIntent.id,
+        amount,
+        platformFee: applicationFeeAmount / 100,
+        providerAmount: amount - applicationFeeAmount / 100,
+        paymentMethodPreview: cardPreview,
+      },
+    });
+  } catch (err: any) {
+    console.error("Error creating tip payment intent:", err);
+    return res.status(500).json({
+      status: false,
+      message: `Internal server error: ${err.message || err}`,
+    });
+  }
+};
+
+/** Confirm tip after PaymentSheet success (also covered by webhook). */
+export const confirmAppointmentTip = async (
+  req: any,
+  res: Response
+): Promise<Response> => {
+  try {
+    const userId = req.user.id;
+    const { appointmentId } = req.params;
+    const paymentIntentId = String(req.body?.paymentIntentId || "").trim();
+
+    if (!paymentIntentId) {
+      return res.status(400).json({
+        status: false,
+        message: "paymentIntentId is required.",
+      });
+    }
+
+    const appointment = await Appointment.findOne({
+      where: { id: appointmentId, userId },
+    });
+    if (!appointment) {
+      return res.status(404).json({
+        status: false,
+        message: "Appointment not found.",
+      });
+    }
+
+    if (appointment.tipPaidAt) {
+      return res.status(200).json({
+        status: true,
+        message: "Tip already recorded.",
+        data: {
+          tipAmount: Number(appointment.tipAmount),
+          tipPaidAt: appointment.tipPaidAt,
+        },
+      });
+    }
+
+    const paymentIntent =
+      await StripeService.retrievePaymentIntent(paymentIntentId);
+
+    if (
+      paymentIntent.metadata?.appointmentId !== appointment.id ||
+      paymentIntent.metadata?.paymentType !== "tip"
+    ) {
+      return res.status(400).json({
+        status: false,
+        message: "Payment does not match this tip.",
+      });
+    }
+
+    if (paymentIntent.status !== "succeeded") {
+      return res.status(400).json({
+        status: false,
+        message: "Tip payment has not succeeded yet.",
+      });
+    }
+
+    const tipAmount =
+      Number(paymentIntent.metadata?.tipAmount) || paymentIntent.amount / 100;
+
+    await appointment.update({
+      tipAmount,
+      tipPaymentIntentId: paymentIntent.id,
+      tipPaidAt: new Date(),
+    });
+
+    return res.status(200).json({
+      status: true,
+      message: "Tip recorded successfully.",
+      data: {
+        tipAmount,
+        tipPaidAt: appointment.tipPaidAt,
+        tipPaymentIntentId: paymentIntent.id,
+      },
+    });
+  } catch (err: any) {
+    console.error("Error confirming tip:", err);
+    return res.status(500).json({
+      status: false,
+      message: `Internal server error: ${err.message || err}`,
+    });
+  }
+};
+
 export const getAppointments = async (
   req: any,
   res: Response

@@ -86,8 +86,26 @@ async function handlePaymentIntentEvent(event: Stripe.Event) {
     return;
   }
 
+  const paymentType = paymentIntent.metadata?.paymentType || '';
+
   switch (event.type) {
     case 'payment_intent.succeeded': {
+      // Post-review tip — do not touch deposit/paymentStatus.
+      if (paymentType === 'tip') {
+        const tipAmount =
+          Number(paymentIntent.metadata?.tipAmount) ||
+          paymentIntent.amount / 100;
+        await appointment.update({
+          tipAmount,
+          tipPaymentIntentId: paymentIntent.id,
+          tipPaidAt: new Date(),
+        });
+        console.log(
+          `✅ Tip succeeded for appointment: ${appointmentId} ($${tipAmount}) - PI: ${paymentIntent.id}`
+        );
+        break;
+      }
+
       const paymentMethod = await AdminPaymentService.resolvePaymentMethod(paymentIntent);
       const remaining = Number(appointment.remainingBalance ?? 0);
       const deposit = Number(appointment.depositAmount ?? 0);
@@ -109,6 +127,10 @@ async function handlePaymentIntentEvent(event: Stripe.Event) {
     }
 
     case 'payment_intent.payment_failed':
+      if (paymentType === 'tip') {
+        console.log(`❌ Tip payment failed for appointment: ${appointmentId}`);
+        break;
+      }
       await appointment.update({
         paymentStatus: 'failed',
       });
@@ -117,6 +139,10 @@ async function handlePaymentIntentEvent(event: Stripe.Event) {
       break;
 
     case 'payment_intent.canceled':
+      if (paymentType === 'tip') {
+        console.log(`⚠️ Tip payment canceled for appointment: ${appointmentId}`);
+        break;
+      }
       await appointment.update({
         paymentStatus: 'failed',
         status: 'canceled',

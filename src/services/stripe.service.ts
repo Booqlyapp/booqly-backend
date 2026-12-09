@@ -384,6 +384,33 @@ export class StripeService {
   }
 
   /**
+   * First saved card on a customer (for tip UI preview). Null if none.
+   */
+  static async getCustomerCardPreview(
+    customerId: string
+  ): Promise<{ brand: string; last4: string } | null> {
+    try {
+      const methods = await stripe.paymentMethods.list({
+        customer: customerId,
+        type: 'card',
+        limit: 1,
+      });
+      const card = methods.data[0]?.card;
+      if (!card?.brand || !card?.last4) return null;
+      return { brand: card.brand, last4: card.last4 };
+    } catch (error) {
+      console.error('Error listing customer cards:', error);
+      return null;
+    }
+  }
+
+  static async retrievePaymentIntent(
+    paymentIntentId: string
+  ): Promise<Stripe.PaymentIntent> {
+    return stripe.paymentIntents.retrieve(paymentIntentId);
+  }
+
+  /**
    * Get subscription plans by role
    */
   static async getSubscriptionPlans(role: 'client' | 'solo' | 'suite'): Promise<SubscriptionPlan[]> {

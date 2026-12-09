@@ -39,6 +39,10 @@ interface AppointmentAttributes {
   reminder24hSentAt?: Date | null;
   /** Client 1h reminder already sent for the current dateTime. */
   reminder1hSentAt?: Date | null;
+  /** Optional tip paid after review (USD). */
+  tipAmount?: number | null;
+  tipPaymentIntentId?: string | null;
+  tipPaidAt?: Date | null;
   createdAt: CreationOptional<Date>;
   updatedAt: CreationOptional<Date>;
   deletedAt: CreationOptional<Date> | null;
@@ -76,6 +80,9 @@ export class Appointment
   declare depositWaived: CreationOptional<boolean>;
   declare reminder24hSentAt: CreationOptional<Date | null>;
   declare reminder1hSentAt: CreationOptional<Date | null>;
+  declare tipAmount: CreationOptional<number | null>;
+  declare tipPaymentIntentId: CreationOptional<string | null>;
+  declare tipPaidAt: CreationOptional<Date | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
   declare deletedAt: CreationOptional<Date> | null;
@@ -185,6 +192,21 @@ export default function initAppointment(sequelize: Sequelize) {
       reminder1hSentAt: {
         type: DataTypes.DATE,
         allowNull: true,
+      },
+      tipAmount: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true,
+        defaultValue: null,
+      },
+      tipPaymentIntentId: {
+        type: DataTypes.STRING,
+        allowNull: true,
+        defaultValue: null,
+      },
+      tipPaidAt: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null,
       },
       createdAt: {
         type: DataTypes.DATE,

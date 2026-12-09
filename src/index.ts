@@ -4,6 +4,7 @@ import cors from "cors";
 import sequelize from "./config/database";
 import { ensureDatabaseEnums } from "./utils/ensure-database-enums";
 import { ensureAppointmentDepositColumns } from "./utils/ensure-appointment-deposit-columns";
+import { ensureAppointmentTipColumns } from "./utils/ensure-appointment-tip-columns";
 import { ensureAppointmentReminderColumns } from "./utils/ensure-appointment-reminder-columns";
 import { DepositExpiryService } from "./services/deposit_expiry.service";
 import { AppointmentReminderService } from "./services/appointment_reminder.service";
@@ -150,6 +151,7 @@ sequelize
   .then(async () => {
     await ensureDatabaseEnums(sequelize);
     await ensureAppointmentDepositColumns(sequelize);
+    await ensureAppointmentTipColumns(sequelize);
     await ensureAppointmentReminderColumns(sequelize);
     await ensureReviewFlagsTable(sequelize);
     await ensureContentReportsTable(sequelize);

@@ -3,6 +3,8 @@ import {
   createAppointment,
   createProviderAppointment,
   createAppointmentPaymentIntent,
+  createAppointmentTipPaymentIntent,
+  confirmAppointmentTip,
   getAppointments,
   getClientAppointmentById,
   getUserAppointments,
@@ -32,6 +34,16 @@ router.put(
   updateProviderAppointment
 );
 router.post("/:appointmentId/payment-intent", authenticateToken, createAppointmentPaymentIntent);
+router.post(
+  "/:appointmentId/tip-payment-intent",
+  authenticateToken,
+  createAppointmentTipPaymentIntent
+);
+router.post(
+  "/:appointmentId/confirm-tip",
+  authenticateToken,
+  confirmAppointmentTip
+);
 router.get("/get-appointments", authenticateToken, getAppointments);
 router.get("/get-user-appointments", authenticateToken, getUserAppointments);
 router.get("/client/:appointmentId", authenticateToken, getClientAppointmentById);
