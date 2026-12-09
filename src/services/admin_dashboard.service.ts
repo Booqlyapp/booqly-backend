@@ -7,6 +7,7 @@ import {
   IAP_PLAN_PRICES,
   resolveBillingInterval,
 } from "./iap_product_map";
+import { SupportTicketService } from "./support_ticket.service";
 
 export type OverviewPeriodKey =
   | "this_month"
@@ -169,6 +170,7 @@ export class AdminDashboardService {
       reportsToModerate: 0,
       bookingsWithIssues: 0,
       failedPayments: 0,
+      supportRepliesToRead: 0,
     });
     const subCounts = value(3, {
       paid: 0,
@@ -192,6 +194,7 @@ export class AdminDashboardService {
     const latestPurchases = value(8, [] as any[]);
     const supportSnippet = value(9, {
       openTickets: 0,
+      unreadReplies: 0,
       avgFirstReplyHours: null as number | null,
       recentTickets: [] as any[],
     });
@@ -242,6 +245,7 @@ export class AdminDashboardService {
         bookingsWithIssues: attentionAgg.bookingsWithIssues,
         failedPayments: attentionAgg.failedPayments,
         stripeIssues: attentionAgg.stripeIssues,
+        supportRepliesToRead: attentionAgg.supportRepliesToRead,
       },
       sections: [
         {
@@ -295,6 +299,7 @@ export class AdminDashboardService {
       latestPurchases,
       support: {
         openTickets: supportSnippet.openTickets,
+        unreadReplies: supportSnippet.unreadReplies,
         avgFirstReplyHours: supportSnippet.avgFirstReplyHours,
         avgFirstReplyLabel: this.formatDurationHours(
           supportSnippet.avgFirstReplyHours
@@ -554,12 +559,20 @@ export class AdminDashboardService {
       }
     }
 
+    let supportRepliesToRead = 0;
+    try {
+      supportRepliesToRead = await SupportTicketService.getTotalUnreadCount();
+    } catch (error) {
+      console.error("Overview needsAttention support unread failed:", error);
+    }
+
     return {
       documentsToVerify,
       stripeIssues,
       reportsToModerate,
       bookingsWithIssues,
       failedPayments,
+      supportRepliesToRead,
     };
   }
 
@@ -716,6 +729,7 @@ export class AdminDashboardService {
   private static async getSupportSnippet() {
     const empty = {
       openTickets: 0,
+      unreadReplies: 0,
       avgFirstReplyHours: null as number | null,
       recentTickets: [] as Array<{
         id: string;
@@ -732,7 +746,7 @@ export class AdminDashboardService {
       const last7Start = new Date(now);
       last7Start.setDate(last7Start.getDate() - 7);
 
-      const [statsRow, ticketRows] = await Promise.all([
+      const [statsRow, ticketRows, unreadReplies] = await Promise.all([
         sequelize.query<{ openTickets: string; avgHours: string | null }>(
           `SELECT
              (SELECT COUNT(*)::text FROM "SupportTickets" WHERE status = 'open') AS "openTickets",
@@ -766,6 +780,7 @@ export class AdminDashboardService {
            LIMIT 3`,
           { type: QueryTypes.SELECT }
         ),
+        SupportTicketService.getTotalUnreadCount(),
       ]);
 
       const stats = statsRow?.[0];
@@ -785,6 +800,7 @@ export class AdminDashboardService {
 
       return {
         openTickets: toInt(stats?.openTickets),
+        unreadReplies: unreadReplies || 0,
         avgFirstReplyHours,
         recentTickets,
       };

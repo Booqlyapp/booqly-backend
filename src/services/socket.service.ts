@@ -253,9 +253,12 @@ export class SocketService {
   /**
    * Push support ticket changes to connected admin clients (email inbound + replies).
    */
-  public emitSupportTicketUpdated(ticket: any) {
+  public emitSupportTicketUpdated(ticket: any, unreadTotal?: number) {
     if (!ticket?.id) return;
-    const payload = { ticket };
+    const payload = {
+      ticket,
+      unreadTotal: typeof unreadTotal === 'number' ? unreadTotal : null,
+    };
     this.io.to('admins').emit('support_ticket_updated', payload);
     this.io.to(`support_ticket:${ticket.id}`).emit('support_ticket_updated', payload);
   }

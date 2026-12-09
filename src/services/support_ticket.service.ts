@@ -157,6 +157,9 @@ export class SupportTicketService {
           avgResolveHoursPrev ?? 0
         ),
       },
+      unreadReplies: {
+        count: await this.getTotalUnreadCount(),
+      },
       period: "last_7_days",
     };
   }
@@ -205,8 +208,12 @@ export class SupportTicketService {
       offset,
     });
 
+    const unreadMap = await this.getUnreadCountMap(rows.map((row) => row.id));
+
     return {
-      tickets: rows.map((row) => this.serializeTicket(row)),
+      tickets: rows.map((row) =>
+        this.serializeTicket(row, unreadMap.get(row.id) || 0)
+      ),
       pagination: {
         currentPage: page,
         totalPages: Math.ceil(count / limit) || 1,
@@ -216,7 +223,14 @@ export class SupportTicketService {
     };
   }
 
-  static async getById(id: string, options?: { includeInternal?: boolean; requesterId?: string }) {
+  static async getById(
+    id: string,
+    options?: {
+      includeInternal?: boolean;
+      requesterId?: string;
+      markAdminRead?: boolean;
+    }
+  ) {
     const ticket = await SupportTicket.findByPk(id, {
       include: [
         { model: User, as: "user", attributes: USER_ATTRS },
@@ -235,6 +249,10 @@ export class SupportTicketService {
       }
     }
 
+    if (options?.markAdminRead) {
+      await ticket.update({ adminLastReadAt: new Date() });
+    }
+
     const messageWhere: any = { ticketId: ticket.id };
     if (!options?.includeInternal) {
       messageWhere.isInternal = false;
@@ -246,10 +264,20 @@ export class SupportTicketService {
       order: [["createdAt", "ASC"]],
     });
 
-    return {
-      ...this.serializeTicket(ticket),
+    const unreadCount = options?.markAdminRead
+      ? 0
+      : (await this.getUnreadCountMap([ticket.id])).get(ticket.id) || 0;
+
+    const payload = {
+      ...this.serializeTicket(ticket, unreadCount),
       messages: messages.map((msg) => this.serializeMessage(msg)),
     };
+
+    if (options?.markAdminRead) {
+      await this.emitTicketUpdated(payload);
+    }
+
+    return payload;
   }
 
   static async create(input: CreateSupportTicketInput) {
@@ -421,18 +449,11 @@ export class SupportTicketService {
       requesterId: input.senderId,
     });
 
-    try {
-      const socketService = (global as any).socketService;
-      if (socketService?.emitSupportTicketUpdated) {
-        // Always include internal messages for admin clients listening on this event.
-        const adminTicket = input.isAdmin
-          ? fullTicket
-          : await this.getById(ticket.id, { includeInternal: true });
-        socketService.emitSupportTicketUpdated(adminTicket);
-      }
-    } catch (socketError) {
-      console.error("Failed to emit support_ticket_updated:", socketError);
-    }
+    // Always push the admin-shaped ticket (incl. internals) for Support UI.
+    const adminTicket = input.isAdmin
+      ? fullTicket
+      : await this.getById(ticket.id, { includeInternal: true });
+    await this.emitTicketUpdated(adminTicket);
 
     return fullTicket;
   }
@@ -604,7 +625,60 @@ export class SupportTicketService {
     };
   }
 
-  private static serializeTicket(ticket: SupportTicket) {
+  private static async getUnreadCountMap(
+    ticketIds: string[]
+  ): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (!ticketIds.length) return map;
+
+    const rows = await sequelize.query<{ ticketId: string; count: string }>(
+      `SELECT m."ticketId" AS "ticketId", COUNT(*)::text AS count
+       FROM "SupportTicketMessages" m
+       INNER JOIN "Users" u ON u.id = m."senderId"
+       INNER JOIN "SupportTickets" t ON t.id = m."ticketId"
+       WHERE m."ticketId" IN (:ticketIds)
+         AND u.role <> 'admin'
+         AND m."isInternal" = false
+         AND (t."adminLastReadAt" IS NULL OR m."createdAt" > t."adminLastReadAt")
+       GROUP BY m."ticketId"`,
+      {
+        replacements: { ticketIds },
+        type: QueryTypes.SELECT,
+      }
+    );
+
+    for (const row of rows || []) {
+      map.set(row.ticketId, parseInt(row.count, 10) || 0);
+    }
+    return map;
+  }
+
+  static async getTotalUnreadCount(): Promise<number> {
+    const [row] = await sequelize.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM "SupportTicketMessages" m
+       INNER JOIN "Users" u ON u.id = m."senderId"
+       INNER JOIN "SupportTickets" t ON t.id = m."ticketId"
+       WHERE u.role <> 'admin'
+         AND m."isInternal" = false
+         AND (t."adminLastReadAt" IS NULL OR m."createdAt" > t."adminLastReadAt")`,
+      { type: QueryTypes.SELECT }
+    );
+    return parseInt(row?.count || "0", 10) || 0;
+  }
+
+  private static async emitTicketUpdated(ticket: any) {
+    try {
+      const socketService = (global as any).socketService;
+      if (!socketService?.emitSupportTicketUpdated) return;
+      const unreadTotal = await this.getTotalUnreadCount();
+      socketService.emitSupportTicketUpdated(ticket, unreadTotal);
+    } catch (socketError) {
+      console.error("Failed to emit support_ticket_updated:", socketError);
+    }
+  }
+
+  private static serializeTicket(ticket: SupportTicket, unreadCount = 0) {
     const user = (ticket as any).user as User | undefined;
     const assignedTo = (ticket as any).assignedTo as User | undefined;
     const createdBy = (ticket as any).createdBy as User | undefined;
@@ -625,6 +699,8 @@ export class SupportTicketService {
       firstResponseAt: ticket.firstResponseAt,
       resolvedAt: ticket.resolvedAt,
       closedAt: ticket.closedAt,
+      adminLastReadAt: ticket.adminLastReadAt,
+      unreadCount,
       createdAt: ticket.createdAt,
       updatedAt: ticket.updatedAt,
       user: this.serializeUser(user),

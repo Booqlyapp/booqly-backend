@@ -33,6 +33,7 @@ interface SupportTicketAttributes {
   firstResponseAt: Date | null;
   resolvedAt: Date | null;
   closedAt: Date | null;
+  adminLastReadAt: Date | null;
   createdAt: CreationOptional<Date>;
   updatedAt: CreationOptional<Date>;
 }
@@ -55,6 +56,7 @@ export class SupportTicket
   declare firstResponseAt: Date | null;
   declare resolvedAt: Date | null;
   declare closedAt: Date | null;
+  declare adminLastReadAt: Date | null;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
 }
@@ -132,6 +134,11 @@ export default function initSupportTicket(sequelize: Sequelize) {
       closedAt: {
         type: DataTypes.DATE,
         allowNull: true,
+      },
+      adminLastReadAt: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null,
       },
       createdAt: {
         type: DataTypes.DATE,

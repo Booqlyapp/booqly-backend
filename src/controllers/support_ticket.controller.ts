@@ -58,8 +58,10 @@ export const listSupportTicketsAdmin = async (req: AuthRequest, res: Response): 
 
 export const getSupportTicketAdmin = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    // Opening a ticket in admin marks inbound replies as read (badge decreases).
     const data = await SupportTicketService.getById(req.params.id, {
       includeInternal: true,
+      markAdminRead: true,
     });
     res.status(200).json({
       status: true,
