@@ -21,15 +21,16 @@ type BrevoInboundItem = {
   Headers?: Record<string, string | string[]> | Array<Record<string, string>>;
 };
 
-function mailboxAddress(box?: BrevoMailbox | null): string {
+function mailboxAddress(box?: BrevoMailbox | string | null): string {
   if (!box) return "";
+  if (typeof box === "string") return box.trim().toLowerCase();
   return String(box.Address || box.address || "")
     .trim()
     .toLowerCase();
 }
 
 function collectAddresses(
-  value?: BrevoMailbox[] | BrevoMailbox | null
+  value?: BrevoMailbox[] | BrevoMailbox | string[] | string | null
 ): string[] {
   if (!value) return [];
   const list = Array.isArray(value) ? value : [value];
@@ -147,11 +148,17 @@ export const handleBrevoInboundEmail = async (
       );
       const message = extractMessageBody(item);
 
+      console.log(
+        `[SupportInbound] subject="${subject}" from="${fromEmail}" to=${JSON.stringify(
+          toAddresses
+        )} ticket=${ticketNumber || "none"} bodyLen=${message.length}`
+      );
+
       if (!ticketNumber || !fromEmail || !message) {
         results.push({
           ticketNumber,
           ok: false,
-          error: "Could not resolve ticket, sender, or message body",
+          error: `Could not resolve ticket, sender, or message body (from=${fromEmail || "none"}, ticket=${ticketNumber || "none"}, bodyLen=${message.length})`,
         });
         continue;
       }

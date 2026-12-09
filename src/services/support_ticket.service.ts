@@ -425,6 +425,20 @@ export class SupportTicketService {
   /**
    * Attach an inbound email reply to a support ticket (not in-app chat).
    */
+  private static normalizeEmail(email: string): string {
+    const raw = String(email || "")
+      .trim()
+      .toLowerCase();
+    const [local, domain] = raw.split("@");
+    if (!local || !domain) return raw;
+    // Gmail ignores dots / +tags in the local part for delivery identity.
+    if (domain === "gmail.com" || domain === "googlemail.com") {
+      const base = local.split("+")[0].replace(/\./g, "");
+      return `${base}@gmail.com`;
+    }
+    return `${local.split("+")[0]}@${domain}`;
+  }
+
   static async addMessageFromInboundEmail(input: {
     ticketNumber: string;
     fromEmail: string;
@@ -456,8 +470,13 @@ export class SupportTicketService {
       throw new Error("Ticket user not found");
     }
 
-    if (ticketUser.email.trim().toLowerCase() !== fromEmail) {
-      throw new Error("Sender email does not match ticket owner");
+    const ownerEmail = ticketUser.email.trim().toLowerCase();
+    const ownerNorm = this.normalizeEmail(ownerEmail);
+    const fromNorm = this.normalizeEmail(fromEmail);
+    if (ownerEmail !== fromEmail && ownerNorm !== fromNorm) {
+      throw new Error(
+        `Sender email does not match ticket owner (got ${fromEmail})`
+      );
     }
 
     if (ticket.status === "closed") {

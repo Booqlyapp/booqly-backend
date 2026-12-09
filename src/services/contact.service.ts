@@ -72,16 +72,12 @@ export class ContactService {
   static async sendSupportReplyToUser(data: SupportReplyEmailData): Promise<void> {
     const transporter = this.createTransporter();
     const ticketNumber = String(data.ticketNumber || '').trim().toUpperCase();
-    const replyDomain =
-      process.env.SUPPORT_REPLY_DOMAIN ||
-      process.env.BREVO_INBOUND_DOMAIN ||
-      '';
-    // Prefer sending From the inbound reply domain so mail clients that ignore
-    // Reply-To still send the user's reply to Brevo inbound (not info@ / Google).
-    const fromAddress = replyDomain
-      ? `support@${replyDomain}`
-      : process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
     const replyTo = this.supportReplyAddress(ticketNumber);
+    // From MUST be on the inbound reply domain. Many clients ignore Reply-To and
+    // reply to From — if From is info@booqlyapp.com, replies never hit Brevo.
+    const fromAddress = replyTo.includes('@reply.') || replyTo.includes('@')
+      ? replyTo
+      : process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
     const adminName =
       (data.adminName && data.adminName.trim()) || 'Booqly Support';
     const greeting =
@@ -92,15 +88,7 @@ export class ContactService {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
 
-    const mailOptions = {
-      from: `"Booqly Support" <${fromAddress}>`,
-      to: data.toEmail,
-      replyTo,
-      subject: subjectLine,
-      headers: {
-        'X-Booqly-Ticket': ticketNumber,
-      },
-      html: `
+    const html = `
         <!DOCTYPE html>
         <html>
         <head>
@@ -131,11 +119,33 @@ export class ContactService {
           </div>
         </body>
         </html>
-      `,
-      text: `Hi ${greeting},\n\n${adminName} replied to your support ticket ${ticketNumber} (${data.subject}):\n\n${data.message}\n\nReply to this email to continue the conversation on the same ticket.\n`,
-    };
+      `;
+    const text = `Hi ${greeting},\n\n${adminName} replied to your support ticket ${ticketNumber} (${data.subject}):\n\n${data.message}\n\nReply to this email to continue the conversation on the same ticket.\n`;
 
-    const info = await transporter.sendMail(mailOptions);
+    const buildOptions = (from: string) => ({
+      from: `"Booqly Support" <${from}>`,
+      to: data.toEmail,
+      replyTo: replyTo,
+      subject: subjectLine,
+      headers: {
+        'X-Booqly-Ticket': ticketNumber,
+      },
+      html,
+      text,
+    });
+
+    let info;
+    try {
+      info = await transporter.sendMail(buildOptions(fromAddress));
+    } catch (sendErr: any) {
+      // Fallback if Brevo rejects ticket-local From on reply domain.
+      const fallbackFrom =
+        process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
+      console.warn(
+        `[ContactService] From ${fromAddress} failed (${sendErr?.message}). Retrying with ${fallbackFrom} + Reply-To ${replyTo}`
+      );
+      info = await transporter.sendMail(buildOptions(fallbackFrom));
+    }
     console.log(
       `[ContactService] Support reply emailed to ${data.toEmail} for ${ticketNumber}. MessageId: ${info.messageId}`
     );
