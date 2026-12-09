@@ -71,9 +71,16 @@ export class ContactService {
    */
   static async sendSupportReplyToUser(data: SupportReplyEmailData): Promise<void> {
     const transporter = this.createTransporter();
-    const verifiedSender =
-      process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
     const ticketNumber = String(data.ticketNumber || '').trim().toUpperCase();
+    const replyDomain =
+      process.env.SUPPORT_REPLY_DOMAIN ||
+      process.env.BREVO_INBOUND_DOMAIN ||
+      '';
+    // Prefer sending From the inbound reply domain so mail clients that ignore
+    // Reply-To still send the user's reply to Brevo inbound (not info@ / Google).
+    const fromAddress = replyDomain
+      ? `support@${replyDomain}`
+      : process.env.BREVO_VERIFIED_SENDER || 'info@booqlyapp.com';
     const replyTo = this.supportReplyAddress(ticketNumber);
     const adminName =
       (data.adminName && data.adminName.trim()) || 'Booqly Support';
@@ -86,7 +93,7 @@ export class ContactService {
       .replace(/>/g, '&gt;');
 
     const mailOptions = {
-      from: `"Booqly Support" <${verifiedSender}>`,
+      from: `"Booqly Support" <${fromAddress}>`,
       to: data.toEmail,
       replyTo,
       subject: subjectLine,
