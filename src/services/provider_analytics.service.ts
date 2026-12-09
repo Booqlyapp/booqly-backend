@@ -31,6 +31,15 @@ export interface AnalyticsFilters {
   bookingStatuses?: Array<"completed" | "cancelled" | "no_show"> | null;
 }
 
+export interface ProviderTipsSummary {
+  totalTips: number;
+  tippedBookings: number;
+  eligibleBookings: number;
+  tipRatePct: number;
+  averageTip: number;
+  periodLabel: string;
+}
+
 export interface BasicAnalytics {
   overview: {
     totalBookings: number;
@@ -49,6 +58,8 @@ export interface BasicAnalytics {
     postponed: number;
   };
   revenueOverTime: Array<{ date: string; revenue: number; bookings: number }>;
+  /** Solo/pro tips for the selected period (no team breakdown). */
+  tips?: ProviderTipsSummary;
 }
 
 export interface AdvancedAnalytics extends BasicAnalytics {
@@ -197,7 +208,16 @@ export class ProviderAnalyticsService {
     // Attributes only — User join was unused for aggregates and slowed every load.
     const appointments = await Appointment.findAll({
       where: buildAppointmentWhere(marketplaceId, filters) as any,
-      attributes: ["id", "userId", "status", "price", "dateTime", "serviceId", "assignedTeamMemberId"],
+      attributes: [
+        "id",
+        "userId",
+        "status",
+        "price",
+        "tipAmount",
+        "dateTime",
+        "serviceId",
+        "assignedTeamMemberId",
+      ],
       raw: true,
     });
 
@@ -208,7 +228,11 @@ export class ProviderAnalyticsService {
     // Preserve pre-perf behavior: revenueOverTime always uses completed bookings
     // even when a cancelled/no-show status filter is applied to overview counts.
     const revenueOverTime = await this.getRevenueOverTime(marketplaceId, filters);
-    return { ...basic, revenueOverTime };
+    const tips = this.buildTipsSummary(
+      appointments as any[],
+      filters.dateRange.endDate
+    );
+    return { ...basic, revenueOverTime, tips };
   }
 
   /** Shared in-memory aggregation used by solo + suite to avoid double scans. */
@@ -341,6 +365,7 @@ export class ProviderAnalyticsService {
         "userId",
         "status",
         "price",
+        "tipAmount",
         "dateTime",
         "serviceId",
         "assignedTeamMemberId",
@@ -354,7 +379,8 @@ export class ProviderAnalyticsService {
     );
     // Same as getBasicAnalytics: chart always reflects completed revenue.
     const revenueOverTime = await this.getRevenueOverTime(marketplaceId, filters);
-    const basicAnalytics = { ...basicFromRows, revenueOverTime };
+    const tips = this.buildTipsSummary(appointments, filters.dateRange.endDate);
+    const basicAnalytics = { ...basicFromRows, revenueOverTime, tips };
 
     const retentionMetrics = {
       totalClients: basicAnalytics.overview.totalClientCount,
@@ -962,6 +988,21 @@ export class ProviderAnalyticsService {
       }>;
       tipsAndCommissionsEnabled: boolean;
     };
+    /** Client tips in the selected period, broken down by team member. */
+    teamTips: {
+      totalTips: number;
+      tippedBookings: number;
+      eligibleBookings: number;
+      tipRatePct: number;
+      averageTip: number;
+      periodLabel: string;
+      byTeamMember: Array<{
+        teamMemberId: string | null;
+        name: string;
+        tips: number;
+        isOwner: boolean;
+      }>;
+    };
     /** Pending appointments later today for the suite / selected member. */
     upNextToday: Array<{
       appointmentId: string;
@@ -1018,6 +1059,8 @@ export class ProviderAnalyticsService {
           "userId",
           "status",
           "price",
+          "tipAmount",
+          "tipPaidAt",
           "dateTime",
           "serviceId",
           "assignedTeamMemberId",
@@ -1121,6 +1164,59 @@ export class ProviderAnalyticsService {
         isOwner: m.isOwner,
       };
     });
+
+    const tipOf = (a: any) => {
+      const n = Number(a.tipAmount);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    const tipRows = scopedRows.filter((a) => a.status === COMPLETED);
+    const tippedRows = tipRows.filter((a) => tipOf(a) > 0);
+    const totalTips = tippedRows.reduce((s, a) => s + tipOf(a), 0);
+    const tippedBookings = tippedRows.length;
+    const eligibleBookings = tipRows.length;
+    const tipRatePct =
+      eligibleBookings > 0
+        ? Math.round((tippedBookings / eligibleBookings) * 100)
+        : 0;
+    const averageTip =
+      tippedBookings > 0
+        ? Math.round((totalTips / tippedBookings) * 100) / 100
+        : 0;
+    const tipPeriodEnd = new Date(filters.dateRange.endDate);
+    const periodLabel = tipPeriodEnd.toLocaleString("en-US", { month: "long" });
+    const tipMembers = personFilter
+      ? membersForPerf.filter((m) =>
+          filters.teamMemberId === "owner"
+            ? m.isOwner
+            : m.id === filters.teamMemberId
+        )
+      : membersForPerf;
+    const byTeamMemberTips = tipMembers
+      .map((m) => {
+        const memberTips = tipRows
+          .filter((a) =>
+            m.isOwner
+              ? a.assignedTeamMemberId == null
+              : a.assignedTeamMemberId === m.id
+          )
+          .reduce((s, a) => s + tipOf(a), 0);
+        return {
+          teamMemberId: m.id,
+          name: m.name,
+          tips: Math.round(memberTips * 100) / 100,
+          isOwner: m.isOwner,
+        };
+      })
+      .sort((a, b) => b.tips - a.tips);
+    const teamTips = {
+      totalTips: Math.round(totalTips * 100) / 100,
+      tippedBookings,
+      eligibleBookings,
+      tipRatePct,
+      averageTip,
+      periodLabel,
+      byTeamMember: byTeamMemberTips,
+    };
 
     // Occupancy: each team member + owner = station; occupied if pending/availed
     // appointment overlapping "now" (or any booking today if none current).
@@ -1585,9 +1681,9 @@ export class ProviderAnalyticsService {
           revenue: t.revenue,
         })),
         revenueByService,
-        // No tip/commission columns on appointments — not enabled
-        tipsAndCommissionsEnabled: false,
+        tipsAndCommissionsEnabled: true,
       },
+      teamTips,
       upNextToday,
       preferredByClients,
     };
@@ -2089,6 +2185,44 @@ export class ProviderAnalyticsService {
   }
 
   // ─── private helpers ─────────────────────────────────────────────
+
+  /** Tips for completed bookings in the loaded appointment rows. */
+  private static buildTipsSummary(
+    appointments: Array<{
+      status?: string | null;
+      tipAmount?: number | string | null;
+    }>,
+    periodEnd: Date
+  ): ProviderTipsSummary {
+    const tipOf = (a: { tipAmount?: number | string | null }) => {
+      const n = Number(a.tipAmount);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    const tipRows = appointments.filter((a) => a.status === COMPLETED);
+    const tippedRows = tipRows.filter((a) => tipOf(a) > 0);
+    const totalTips = tippedRows.reduce((s, a) => s + tipOf(a), 0);
+    const tippedBookings = tippedRows.length;
+    const eligibleBookings = tipRows.length;
+    const tipRatePct =
+      eligibleBookings > 0
+        ? Math.round((tippedBookings / eligibleBookings) * 100)
+        : 0;
+    const averageTip =
+      tippedBookings > 0
+        ? Math.round((totalTips / tippedBookings) * 100) / 100
+        : 0;
+    const periodLabel = new Date(periodEnd).toLocaleString("en-US", {
+      month: "long",
+    });
+    return {
+      totalTips: Math.round(totalTips * 100) / 100,
+      tippedBookings,
+      eligibleBookings,
+      tipRatePct,
+      averageTip,
+      periodLabel,
+    };
+  }
 
   private static async getClientBookingHistory(
     marketplaceId: string,
